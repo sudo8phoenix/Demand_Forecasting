@@ -1,0 +1,16 @@
+version: '3.8'
+
+# This compose file overrides the main docker-compose.yml to mount local source files 
+# directly into the container. This allows you to edit server.js and wrappers
+# and see changes instantly without rebuilding the image.
+# Run with: docker-compose -f docker-compose.yml -f docker-compose.dev.yml up -d
+
+services:
+  launcher:
+    volumes:
+      - ./server.js:/app/server.js
+      - ./model_wrapper.py:/app/model_wrapper.py
+      - ./train_wrapper.py:/app/train_wrapper.py
+      - ./run_wrapper.py:/app/run_wrapper.py
+      - ./chronosh:/app/chronosh
+      - ./public:/app/public

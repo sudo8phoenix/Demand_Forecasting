@@ -1,0 +1,9 @@
+{
+  "name": "Chronos-2",
+  "model_type": "chronos",
+  "train_script": "../../chronos2_train_wrapper.py",
+  "run_script": "../../chronos2_run_wrapper.py",
+  "dataset_param": "--dataset",
+  "model_param": "--model",
+  "model_value": "amazon/chronos-2"
+}

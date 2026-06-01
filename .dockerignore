@@ -1,0 +1,13 @@
+node_modules/
+models/
+datasets/
+logs/
+data/
+experiments/
+airflow-launcher/dags/
+.git/
+.env
+jobs.db
+playwright-report/
+test-results/
+.DS_Store

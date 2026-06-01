@@ -1,0 +1,15 @@
+{
+  "compilerOptions": {
+    "target": "ES2020",
+    "module": "commonjs",
+    "lib": ["ES2020"],
+    "strict": true,
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "outDir": "./dist-tests",
+    "rootDir": ".",
+    "skipLibCheck": true
+  },
+  "include": ["tests/**/*.ts", "playwright.config.ts", "tests/mock-dags/mock-airflow.js"],
+  "exclude": ["node_modules", "dist-tests"]
+}

@@ -1,0 +1,17 @@
+.DS_Store
+lag-llama/lag-llama.ckpt
+jobs.db
+logs/
+node_modules/
+__pycache__/
+*.pyc
+experiments/
+.env
+airflow-launcher/dags/part_0000.csv
+
+# Playwright
+/test-results/
+/playwright-report/
+/blob-report/
+/playwright/.cache/
+/playwright/.auth/

@@ -1,0 +1,2470 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Simultaneous Predictive AI Launcher</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com"/>
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:ital,wght@0,300;0,400;0,500;1,400&family=DM+Sans:wght@300;400;500&display=swap" rel="stylesheet"/>
+  <style>
+    *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+    :root{
+      --bg:#080b0f;--bg-panel:#0d1117;--bg-input:#070a0e;
+      --border:#1e2530;--border-hi:#2a3444;
+      --text:#cdd6e0;--text-dim:#4a5568;--text-muted:#7a8fa3;
+      --accent:#00d4ff;--success:#00e89a;--warn:#ffb347;--error:#ff5555;
+      --train-col:#a78bfa;--run-col:#34d399;
+      --sidebar-w:220px;--sidebar-collapsed:52px;
+    }
+    html,body{height:100%;background:var(--bg);color:var(--text);font-family:'DM Sans',sans-serif;font-size:14px;overflow:hidden}
+    body::before{content:'';position:fixed;inset:0;pointer-events:none;z-index:0;
+      background-image:linear-gradient(rgba(0,212,255,0.03) 1px,transparent 1px),linear-gradient(90deg,rgba(0,212,255,0.03) 1px,transparent 1px);
+      background-size:40px 40px}
+
+    .app{position:relative;z-index:1;display:flex;height:100vh;overflow:hidden}
+
+    /* ── sidebar ── */
+    .sidebar{width:var(--sidebar-w);min-width:var(--sidebar-collapsed);background:var(--bg-panel);border-right:1px solid var(--border);display:flex;flex-direction:column;flex-shrink:0;transition:width 0.2s ease;overflow:hidden}
+    .sidebar.collapsed{width:var(--sidebar-collapsed)}
+    .sidebar-header{padding:1.2rem 0.75rem 1rem;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:10px;min-height:72px}
+    .sidebar-logo-block{flex:1;min-width:0;overflow:hidden}
+    .sidebar-logo{font-family:'DM Mono',monospace;font-size:10px;font-weight:500;letter-spacing:0.2em;text-transform:uppercase;color:var(--accent);white-space:nowrap;opacity:1;transition:opacity 0.15s}
+    .sidebar-tagline{font-size:12px;font-weight:300;color:var(--text-muted);white-space:nowrap;opacity:1;transition:opacity 0.15s}
+    .sidebar.collapsed .sidebar-logo-block{opacity:0;pointer-events:none}
+    .btn-collapse{background:none;border:1px solid var(--border-hi);border-radius:4px;color:var(--text-dim);width:28px;height:28px;cursor:pointer;font-family:'DM Mono',monospace;font-size:12px;flex-shrink:0;display:flex;align-items:center;justify-content:center;transition:all 0.15s}
+    .btn-collapse:hover{color:var(--accent);border-color:var(--accent)}
+    .sidebar-nav{flex:1;padding:0.5rem 0;display:flex;flex-direction:column;gap:2px;overflow-y:auto}
+    .nav-item{display:flex;align-items:center;gap:12px;padding:9px 14px;cursor:pointer;border-radius:0;font-family:'DM Mono',monospace;font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:var(--text-dim);border:none;background:none;width:100%;text-align:left;transition:all 0.12s;white-space:nowrap;position:relative;border-left:2px solid transparent}
+    .nav-item:hover{color:var(--text-muted);background:rgba(0,212,255,0.04)}
+    .nav-item.active{color:var(--accent);background:rgba(0,212,255,0.07);border-left-color:var(--accent)}
+    .nav-icon{width:26px;height:26px;border-radius:4px;flex-shrink:0;background:rgba(255,255,255,0.04);border:1px solid var(--border);display:flex;align-items:center;justify-content:center;font-family:'DM Mono',monospace;font-size:11px;font-weight:500;color:var(--text-dim);transition:all 0.12s}
+    .nav-item.active .nav-icon{background:rgba(0,212,255,0.12);border-color:rgba(0,212,255,0.3);color:var(--accent)}
+    .nav-item:hover .nav-icon{border-color:var(--border-hi);color:var(--text-muted)}
+    .nav-label{flex:1;overflow:hidden;opacity:1;transition:opacity 0.15s}
+    .sidebar.collapsed .nav-label{opacity:0;pointer-events:none}
+    .sidebar-footer{padding:0.75rem;border-top:1px solid var(--border)}
+    .status-row{display:flex;align-items:center;gap:8px;white-space:nowrap;overflow:hidden}
+    .status-pip{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--text-dim);flex-shrink:0}
+    .status-pip.ready{background:var(--success)}
+    .status-pip.busy{background:var(--warn);animation:pulse 1s infinite}
+    .status-pip.error{background:var(--error)}
+    @keyframes pulse{0%,100%{opacity:1}50%{opacity:0.3}}
+    .status-text{font-family:'DM Mono',monospace;font-size:10px;color:var(--text-dim);opacity:1;transition:opacity 0.15s}
+    .sidebar.collapsed .status-text{opacity:0}
+    .clock{font-family:'DM Mono',monospace;font-size:10px;color:var(--text-dim);margin-top:4px;opacity:1;transition:opacity 0.15s}
+    .sidebar.collapsed .clock{opacity:0}
+
+    /* ── main ── */
+    .main{flex:1;display:flex;flex-direction:column;min-width:0;overflow:hidden}
+    .main-header{padding:1rem 1.5rem;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;flex-shrink:0}
+    .main-title{font-family:'DM Mono',monospace;font-size:11px;letter-spacing:0.15em;text-transform:uppercase;color:var(--text-muted)}
+    .main-actions{display:flex;gap:8px;align-items:center}
+    .main-body{flex:1;overflow-y:auto;padding:1.5rem;scrollbar-width:thin;scrollbar-color:var(--border) transparent}
+
+    /* ── views ── */
+    .view{display:none;flex-direction:column;gap:1.5rem}
+    .view.active{display:flex}
+
+    /* ══ LIST VIEW ══ */
+    .list-toolbar{display:flex;gap:10px;align-items:center}
+    .search-input{flex:1;height:38px;background:var(--bg-panel);border:1px solid var(--border-hi);border-radius:4px;color:var(--text);font-family:'DM Mono',monospace;font-size:12px;padding:0 12px}
+    .search-input:focus{outline:none;border-color:var(--accent)}
+    .search-input::placeholder{color:var(--text-dim)}
+    .btn-new{height:38px;padding:0 18px;border-radius:4px;border:1px solid rgba(0,212,255,0.35);background:rgba(0,212,255,0.07);font-family:'DM Mono',monospace;font-size:11px;font-weight:500;letter-spacing:0.1em;text-transform:uppercase;color:var(--accent);cursor:pointer;transition:all 0.15s}
+    .btn-new:hover{background:rgba(0,212,255,0.14);border-color:var(--accent)}
+    .btn-refresh-sm{height:38px;padding:0 14px;border-radius:4px;border:1px solid var(--border-hi);background:transparent;font-family:'DM Mono',monospace;font-size:11px;color:var(--text-muted);cursor:pointer;transition:all 0.15s}
+    .btn-refresh-sm:hover{color:var(--accent);border-color:var(--accent)}
+    .table-wrap{background:var(--bg-panel);border:1px solid var(--border);border-radius:8px;overflow:hidden}
+    .jobs-table{width:100%;border-collapse:collapse}
+    .jobs-table thead tr{border-bottom:1px solid var(--border)}
+    .jobs-table th{font-family:'DM Mono',monospace;font-size:10px;letter-spacing:0.12em;text-transform:uppercase;color:var(--accent);padding:10px 14px;text-align:left;font-weight:400;white-space:nowrap}
+    .jobs-table td{padding:12px 14px;border-bottom:1px solid rgba(30,37,48,0.6);font-family:'DM Mono',monospace;font-size:11px;color:var(--text-muted);vertical-align:middle}
+    .jobs-table tbody tr{cursor:pointer;transition:background 0.1s}
+    .jobs-table tbody tr:hover{background:rgba(0,212,255,0.04)}
+    .jobs-table tbody tr:last-child td{border-bottom:none}
+    .jobs-table td.model-cell{color:var(--text);font-weight:500}
+    .type-badge{display:inline-flex;align-items:center;padding:2px 8px;border-radius:3px;font-size:10px;font-weight:500;letter-spacing:0.06em;text-transform:uppercase;border:1px solid}
+    .type-badge.train{color:var(--train-col);background:rgba(167,139,250,0.1);border-color:rgba(167,139,250,0.25)}
+    .type-badge.run{color:var(--run-col);background:rgba(52,211,153,0.1);border-color:rgba(52,211,153,0.25)}
+    .status-badge{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:3px;font-size:10px;font-weight:500;letter-spacing:0.06em;text-transform:uppercase;border:1px solid}
+    .status-badge::before{content:'';width:5px;height:5px;border-radius:50%;flex-shrink:0}
+    .status-badge.running{color:var(--warn);background:rgba(255,179,71,0.1);border-color:rgba(255,179,71,0.25)}
+    .status-badge.running::before{background:var(--warn);animation:pulse 1s infinite}
+    .status-badge.done{color:var(--success);background:rgba(0,232,154,0.1);border-color:rgba(0,232,154,0.25)}
+    .status-badge.done::before{background:var(--success)}
+    .status-badge.failed{color:var(--error);background:rgba(255,85,85,0.1);border-color:rgba(255,85,85,0.25)}
+    .status-badge.failed::before{background:var(--error)}
+    .status-badge.cancelled{color:var(--text-dim);background:rgba(74,85,104,0.1);border-color:rgba(74,85,104,0.25)}
+    .status-badge.cancelled::before{background:var(--text-dim)}
+    .fail-reason{color:var(--error);font-size:10px;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .empty-state{padding:60px 24px;text-align:center;font-family:'DM Mono',monospace;font-size:12px;color:var(--text-dim);line-height:2.2}
+    .list-meta{font-family:'DM Mono',monospace;font-size:11px;color:var(--text-dim);display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+    .list-pager{display:flex;align-items:center;gap:8px}
+    .list-pager-sm{display:flex;align-items:center;gap:3px;flex-shrink:0}
+    .pager-btn{height:30px;padding:0 12px;border-radius:4px;border:1px solid var(--border-hi);background:var(--bg-panel);font-family:'DM Mono',monospace;font-size:10px;letter-spacing:0.06em;text-transform:uppercase;color:var(--text-muted);cursor:pointer;transition:all 0.15s}
+    .pager-btn-sm{width:26px;height:26px;padding:0;border-radius:3px;border:1px solid var(--border-hi);background:var(--bg-panel);font-family:'DM Mono',monospace;font-size:15px;line-height:1;color:var(--text-dim);cursor:pointer;transition:all 0.15s}
+    .pager-btn:hover:not(:disabled),.pager-btn-sm:hover:not(:disabled){color:var(--accent);border-color:var(--accent)}
+    .pager-btn:disabled,.pager-btn-sm:disabled{opacity:0.35;cursor:not-allowed}
+    .pager-info{color:var(--text-muted);white-space:nowrap}
+    .pager-info-sm{font-family:'DM Mono',monospace;font-size:10px;color:var(--text-dim);min-width:2.8em;text-align:center}
+    .running-pill{display:inline-flex;align-items:center;gap:6px;color:var(--warn)}
+    .running-pip{width:6px;height:6px;border-radius:50%;background:var(--warn);animation:pulse 1s infinite}
+
+    /* ══ MODELS VIEW ══ */
+    .models-grid{display:flex;flex-direction:column;gap:12px}
+    .model-card{background:var(--bg-panel);border:1px solid var(--border);border-radius:8px;overflow:hidden;transition:border-color 0.15s}
+    .model-card:hover{border-color:var(--border-hi)}
+    .model-card-header{display:flex;align-items:center;gap:12px;padding:14px 16px;cursor:pointer}
+    .model-card-icon{width:36px;height:36px;border-radius:6px;background:rgba(0,212,255,0.08);border:1px solid rgba(0,212,255,0.2);display:flex;align-items:center;justify-content:center;font-family:'DM Mono',monospace;font-size:14px;font-weight:500;color:var(--accent);flex-shrink:0}
+    .model-card-info{flex:1;min-width:0}
+    .model-card-name{font-size:14px;font-weight:500;color:var(--text)}
+    .model-card-sub{font-family:'DM Mono',monospace;font-size:10px;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:2px}
+    .model-card-actions{display:flex;gap:6px;align-items:center}
+    .btn-info-sm{height:28px;padding:0 10px;border-radius:3px;border:1px solid var(--border-hi);background:transparent;font-family:'DM Mono',monospace;font-size:10px;color:var(--text-dim);cursor:pointer;transition:all 0.15s;letter-spacing:0.06em;text-transform:uppercase}
+    .btn-info-sm:hover{color:var(--accent);border-color:var(--accent)}
+    .btn-versions-sm{height:28px;padding:0 10px;border-radius:3px;border:1px solid rgba(0,232,154,0.3);background:rgba(0,232,154,0.05);font-family:'DM Mono',monospace;font-size:10px;color:var(--success);cursor:pointer;transition:all 0.15s;letter-spacing:0.06em;text-transform:uppercase}
+    .btn-versions-sm:hover{background:rgba(0,232,154,0.12);border-color:var(--success)}
+    .btn-del-sm{background:none;border:none;color:var(--text-dim);cursor:pointer;font-size:14px;padding:4px 6px;transition:color 0.15s}
+    .btn-del-sm:hover{color:var(--error)}
+    .model-card-body{padding:0 16px 14px;display:flex;flex-wrap:wrap;gap:8px}
+    .meta-chip{font-family:'DM Mono',monospace;font-size:10px;color:var(--text-muted);display:flex;gap:5px;padding:3px 8px;background:rgba(255,255,255,0.02);border:1px solid var(--border);border-radius:3px}
+    .meta-chip span{color:var(--accent)}
+
+    /* model versions panel (inline in models view) */
+    .model-versions-panel{border-top:1px solid var(--border);background:rgba(0,0,0,0.2)}
+    .mvp-head{padding:10px 16px;display:flex;align-items:center;justify-content:space-between;gap:12px}
+    .mvp-title{font-family:'DM Mono',monospace;font-size:9px;letter-spacing:0.15em;text-transform:uppercase;color:var(--text-dim)}
+    .mvp-hero{display:flex;align-items:center;gap:10px}
+    .mvp-latest-tag{font-family:'DM Mono',monospace;font-size:13px;font-weight:500;color:var(--accent)}
+    .mvp-file-count{font-family:'DM Mono',monospace;font-size:10px;color:var(--text-dim)}
+    .mvp-body{padding:0 16px 14px;display:flex;flex-direction:column;gap:8px}
+    .mvp-version-row{background:rgba(255,255,255,0.02);border:1px solid var(--border);border-radius:5px;overflow:hidden}
+    .mvp-version-row.is-latest{border-color:rgba(0,232,154,0.3)}
+    .mvp-ver-header{display:flex;align-items:center;gap:10px;padding:9px 12px;cursor:pointer}
+    .mvp-ver-tag{font-family:'DM Mono',monospace;font-size:12px;font-weight:500;color:var(--text)}
+    .mvp-latest-badge{font-family:'DM Mono',monospace;font-size:9px;padding:1px 6px;border-radius:3px;border:1px solid rgba(0,232,154,0.3);background:rgba(0,232,154,0.08);color:var(--success);letter-spacing:0.05em;text-transform:uppercase}
+    .mvp-ver-meta{display:flex;gap:10px;flex:1;justify-content:flex-end;align-items:center;flex-wrap:wrap}
+    .mvp-ver-meta-item{font-family:'DM Mono',monospace;font-size:10px;color:var(--text-dim)}
+    .mvp-ver-meta-item span{color:var(--text-muted)}
+    .mvp-ver-actions{display:flex;gap:6px;align-items:center}
+    .mvp-dl-btn{height:24px;padding:0 10px;border-radius:3px;border:1px solid rgba(0,212,255,0.25);background:rgba(0,212,255,0.05);font-family:'DM Mono',monospace;font-size:10px;color:var(--accent);cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;transition:all 0.15s}
+    .mvp-dl-btn:hover{background:rgba(0,212,255,0.12)}
+    .mvp-del-btn{background:none;border:none;color:var(--text-dim);cursor:pointer;font-size:12px;padding:2px 5px;transition:color 0.15s}
+    .mvp-del-btn:hover:not(:disabled){color:var(--error)}
+    .mvp-del-btn:disabled{opacity:0.25;cursor:not-allowed}
+    .mvp-ver-files{padding:0 12px 10px;display:flex;flex-direction:column;gap:3px}
+    .mvp-file-item{display:flex;align-items:center;gap:8px;font-family:'DM Mono',monospace;font-size:10px;color:var(--text-muted);padding:2px 0}
+    .mvp-file-item a{color:var(--accent);text-decoration:none;margin-left:auto;font-size:10px;opacity:0.7;transition:opacity 0.15s}
+    .mvp-file-item a:hover{opacity:1}
+    .mvp-notes{padding:0 12px 8px;font-family:'DM Mono',monospace;font-size:11px;color:var(--text-muted);line-height:1.6}
+    .mvp-empty{padding:16px;text-align:center;font-family:'DM Mono',monospace;font-size:11px;color:var(--text-dim)}
+    .mvp-loading{padding:12px 16px;font-family:'DM Mono',monospace;font-size:11px;color:var(--text-dim)}
+
+    /* ══ DATASETS VIEW ══ */
+    .datasets-grid{display:flex;flex-direction:column;gap:12px}
+    .dataset-card{background:var(--bg-panel);border:1px solid var(--border);border-radius:8px;overflow:hidden;transition:border-color 0.15s}
+    .dataset-card:hover{border-color:var(--border-hi)}
+    .dataset-card-header{display:flex;align-items:center;gap:12px;padding:14px 16px}
+    .dataset-card-icon{width:36px;height:36px;border-radius:6px;background:rgba(52,211,153,0.08);border:1px solid rgba(52,211,153,0.2);display:flex;align-items:center;justify-content:center;font-family:'DM Mono',monospace;font-size:14px;font-weight:500;color:var(--run-col);flex-shrink:0}
+    .dataset-card-info{flex:1;min-width:0}
+    .dataset-card-name{font-size:14px;font-weight:500;color:var(--text)}
+    .dataset-card-sub{font-family:'DM Mono',monospace;font-size:10px;color:var(--text-dim);margin-top:2px}
+
+    /* ══ ADD FORMS ══ */
+    .add-section{background:var(--bg-panel);border:1px solid var(--border);border-radius:8px;overflow:hidden}
+    .add-section-head{padding:10px 14px;border-bottom:1px solid var(--border)}
+    .add-section-title{font-family:'DM Mono',monospace;font-size:10px;font-weight:500;letter-spacing:0.15em;text-transform:uppercase;color:var(--text-muted)}
+    .add-form{padding:14px;display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end}
+    .add-field{display:flex;flex-direction:column;gap:4px;flex:1;min-width:140px}
+    .add-field-label{font-family:'DM Mono',monospace;font-size:9px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-dim)}
+    .add-input{height:34px;background:var(--bg-input);border:1px solid var(--border-hi);border-radius:4px;color:var(--text);font-family:'DM Mono',monospace;font-size:11px;padding:0 10px}
+    .add-input:focus{outline:none;border-color:var(--accent)}
+    .add-input::placeholder{color:var(--text-dim)}
+    .btn-add{height:34px;padding:0 16px;border-radius:4px;border:1px solid rgba(0,212,255,0.3);background:rgba(0,212,255,0.06);font-family:'DM Mono',monospace;font-size:11px;color:var(--accent);cursor:pointer;white-space:nowrap;transition:all 0.15s;flex-shrink:0;align-self:flex-end}
+    .btn-add:hover{background:rgba(0,212,255,0.12)}
+
+    /* ══ JOB VIEW ══ */
+    .job-view-header{display:flex;align-items:center;gap:12px}
+    .btn-back{background:none;border:1px solid var(--border-hi);border-radius:4px;color:var(--text-dim);font-family:'DM Mono',monospace;font-size:11px;padding:6px 12px;cursor:pointer;transition:all 0.15s}
+    .btn-back:hover{color:var(--accent);border-color:var(--accent)}
+    .job-view-title{font-family:'DM Mono',monospace;font-size:11px;color:var(--text-dim);letter-spacing:0.1em}
+    .job-view-id{font-family:'DM Mono',monospace;font-size:11px;color:var(--accent);margin-left:auto}
+    .readonly-banner{display:none;align-items:center;gap:10px;padding:10px 14px;background:rgba(0,212,255,0.04);border:1px solid rgba(0,212,255,0.15);border-radius:6px;font-family:'DM Mono',monospace;font-size:11px;color:var(--text-muted)}
+    .readonly-banner.show{display:flex}
+    .readonly-banner .rb-badge{color:var(--accent);font-weight:500}
+    .panel{background:var(--bg-panel);border:1px solid var(--border);border-radius:8px;overflow:hidden}
+    .panel.panel-form{overflow:visible}
+    .panel-head{padding:12px 16px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:10px}
+    .panel-label{font-family:'DM Mono',monospace;font-size:10px;font-weight:500;letter-spacing:0.15em;text-transform:uppercase;color:var(--text-muted)}
+    .panel-name{font-size:14px;font-weight:500;color:var(--text);margin-left:auto}
+    .panel-body{padding:16px;display:flex;flex-direction:column;gap:12px}
+    .field-label{font-family:'DM Mono',monospace;font-size:10px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-muted);margin-bottom:5px}
+    .custom-select{position:relative;width:100%}
+    .custom-select.disabled{opacity:0.4;pointer-events:none}
+    .cs-trigger{width:100%;height:36px;background:var(--bg-input);border:1px solid var(--border-hi);border-radius:4px;color:var(--text);font-family:'DM Mono',monospace;font-size:12px;padding:0 10px;cursor:pointer;transition:border-color 0.15s;display:flex;align-items:center;justify-content:space-between;gap:8px;text-align:left}
+    .cs-trigger:focus,.custom-select.open .cs-trigger{outline:none;border-color:var(--accent)}
+    .custom-select.valid .cs-trigger{border-color:var(--success)}
+    .cs-label{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .cs-label.placeholder{color:var(--text-dim)}
+    .cs-chevron{color:var(--text-dim);font-size:10px;transition:transform 0.15s}
+    .custom-select.open .cs-chevron{transform:rotate(180deg);color:var(--accent)}
+    .cs-panel{position:absolute;top:calc(100% + 4px);left:0;right:0;z-index:50;background:#0b1018;border:1px solid var(--border-hi);border-radius:4px;box-shadow:0 12px 32px rgba(0,0,0,0.6);max-height:260px;overflow-y:auto;display:none;scrollbar-width:thin;scrollbar-color:var(--border) transparent}
+    .custom-select.open .cs-panel{display:block}
+    .cs-empty{padding:14px;text-align:center;font-family:'DM Mono',monospace;font-size:11px;color:var(--text-dim)}
+    .cs-option{display:flex;align-items:center;gap:6px;padding:0 4px 0 10px;height:34px;font-family:'DM Mono',monospace;font-size:12px;color:var(--text);cursor:pointer;border-bottom:1px solid rgba(30,37,48,0.4);transition:background 0.1s}
+    .cs-option:last-child{border-bottom:none}
+    .cs-option:hover{background:rgba(0,212,255,0.06)}
+    .cs-option.selected{background:rgba(0,212,255,0.08);color:var(--accent)}
+    .cs-option-label{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .cs-info{background:none;border:none;cursor:pointer;color:var(--text-dim);font-size:14px;line-height:1;padding:4px 7px;border-radius:3px;transition:color 0.15s,background 0.15s;flex-shrink:0}
+    .cs-info:hover{color:var(--accent);background:rgba(0,212,255,0.12)}
+    .path-hint{font-family:'DM Mono',monospace;font-size:11px;line-height:1.5;padding:6px 10px;border-radius:3px;display:none;margin-top:6px}
+    .path-hint.show{display:block}
+    .path-hint.ok{color:var(--success);background:rgba(0,232,154,0.07);border:1px solid rgba(0,232,154,0.2)}
+    .path-hint.err{color:var(--error);background:rgba(255,85,85,0.07);border:1px solid rgba(255,85,85,0.2)}
+    .model-info{display:none;flex-wrap:wrap;gap:8px;padding:10px 12px;background:rgba(0,212,255,0.04);border:1px solid rgba(0,212,255,0.15);border-radius:4px}
+    .model-info.show{display:flex}
+    .info-chip{font-family:'DM Mono',monospace;font-size:11px;color:var(--text-muted);display:flex;gap:6px}
+    .info-chip span{color:var(--accent)}
+    .requirements-panel{display:none;border:1px solid rgba(0,212,255,0.15);background:rgba(0,212,255,0.035);border-radius:4px;padding:10px 12px;font-family:'DM Mono',monospace;font-size:11px;line-height:1.55;color:var(--text-muted)}
+    .requirements-panel.show{display:block}
+    .requirements-panel.err{border-color:rgba(255,85,85,0.28);background:rgba(255,85,85,0.06);color:var(--error)}
+    .requirements-panel.ok{border-color:rgba(0,232,154,0.22);background:rgba(0,232,154,0.045)}
+    .req-title{font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--text);margin-bottom:6px}
+    .req-line{margin:2px 0;word-break:break-word}
+    .req-line span{color:var(--accent)}
+    .requirements-panel.err .req-line span{color:var(--error)}
+    .extras-row{display:flex;flex-direction:column;gap:5px}
+    .extras-input{height:32px;background:var(--bg-input);border:1px solid var(--border);border-radius:4px;color:var(--text-muted);font-family:'DM Mono',monospace;font-size:11px;padding:0 10px}
+    .extras-input:focus{outline:none;border-color:var(--border-hi);color:var(--text)}
+    .extras-input::placeholder{color:var(--text-dim)}
+    .extras-input[readonly]{opacity:0.6;cursor:default}
+    .metrics-strip{display:none;flex-wrap:wrap;gap:8px;padding:10px 12px;background:rgba(0,232,154,0.04);border:1px solid rgba(0,232,154,0.15);border-radius:4px}
+    .metrics-strip.show{display:flex}
+    .metric-chip{font-family:'DM Mono',monospace;font-size:11px;color:var(--text-muted);display:flex;gap:6px}
+    .metric-chip span{color:var(--success)}
+    .actions{display:flex;gap:10px}
+    .btn-action{flex:1;height:42px;border-radius:4px;border:1px solid;font-family:'DM Mono',monospace;font-size:12px;font-weight:500;letter-spacing:0.08em;text-transform:uppercase;cursor:pointer;transition:all 0.15s;display:flex;align-items:center;justify-content:center;gap:8px}
+    .btn-action:disabled{opacity:0.25;cursor:not-allowed}
+    .btn-action:active:not(:disabled){transform:scale(0.98)}
+    .btn-train{color:var(--train-col);border-color:rgba(167,139,250,0.3);background:rgba(167,139,250,0.06)}
+    .btn-train:hover:not(:disabled){background:rgba(167,139,250,0.12);border-color:var(--train-col)}
+    .btn-run{color:var(--run-col);border-color:rgba(52,211,153,0.3);background:rgba(52,211,153,0.06)}
+    .btn-run:hover:not(:disabled){background:rgba(52,211,153,0.12);border-color:var(--run-col)}
+    .btn-cancel{flex:0 0 auto;padding:0 16px;color:var(--text-dim);border-color:var(--border-hi);background:transparent}
+    .btn-cancel:hover:not(:disabled){color:var(--error);border-color:var(--error)}
+    .btn-pipeline{color:#00d4ff;border-color:rgba(0,212,255,0.3);background:rgba(0,212,255,0.06)}
+    .btn-pipeline:hover:not(:disabled){background:rgba(0,212,255,0.14);border-color:var(--accent)}
+    .progress-wrap{display:none;flex-direction:column;gap:6px}
+    .progress-wrap.visible{display:flex}
+    .progress-header{display:flex;justify-content:space-between;align-items:center}
+    .progress-label{font-family:'DM Mono',monospace;font-size:11px;color:var(--text-muted);letter-spacing:0.1em;text-transform:uppercase}
+    .progress-pct{font-family:'DM Mono',monospace;font-size:13px;font-weight:500;color:var(--accent)}
+    .progress-detail{font-family:'DM Mono',monospace;font-size:11px;color:var(--text-dim)}
+    .progress-track{height:4px;background:var(--border);border-radius:2px;overflow:hidden}
+    .progress-fill{height:100%;width:0%;border-radius:2px;background:linear-gradient(90deg,var(--accent),var(--success));transition:width 0.4s ease}
+    .log-panel{display:flex;flex-direction:column}
+    .log-head{padding:10px 16px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between}
+    .log-title{font-family:'DM Mono',monospace;font-size:10px;letter-spacing:0.15em;text-transform:uppercase;color:var(--text-muted)}
+    .btn-clear{font-family:'DM Mono',monospace;font-size:10px;color:var(--text-dim);background:none;border:none;cursor:pointer}
+    .btn-clear:hover{color:var(--text-muted)}
+    .log-box{background:#050709;padding:12px 14px;font-family:'DM Mono',monospace;font-size:11px;line-height:1.8;color:var(--text-dim);height:340px;overflow-y:auto;overflow-x:hidden;word-break:break-all;scrollbar-width:thin;scrollbar-color:var(--border) transparent}
+    .log-box p{margin:0;white-space:pre-wrap}
+    .log-box .sys{color:#2a4a5e;font-style:italic}
+    .log-box .out{color:#5a8a6a}
+    .log-box .err{color:#8a5a5a}
+    .log-box .done{color:var(--success);font-weight:500}
+    .log-box .fail{color:var(--error)}
+    .forecast-panel{display:none}
+    .forecast-panel.show{display:block}
+    .forecast-img{display:block;width:100%;height:auto;border-radius:4px;background:#fff}
+
+    /* ══ SCHEDULES VIEW ══ */
+    .sched-section-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
+    .sched-section-title{font-family:'DM Mono',monospace;font-size:10px;letter-spacing:.15em;text-transform:uppercase;color:var(--text-muted)}
+    .sched-form-panel{background:var(--bg-panel);border:1px solid var(--border);border-radius:8px;overflow:hidden;margin-bottom:0}
+    .sched-form-head{padding:10px 14px;border-bottom:1px solid var(--border)}
+    .sched-form-title{font-family:'DM Mono',monospace;font-size:10px;font-weight:500;letter-spacing:.15em;text-transform:uppercase;color:var(--text-muted)}
+    .sched-form-body{padding:14px;display:flex;gap:8px;flex-wrap:wrap;align-items:flex-start}
+    .sched-field{display:flex;flex-direction:column;gap:3px}
+    .sched-field-label{font-family:'DM Mono',monospace;font-size:9px;letter-spacing:.12em;text-transform:uppercase;color:var(--text-dim)}
+    .sched-select{height:36px;background:var(--bg-panel);border:1px solid var(--border-hi);border-radius:4px;color:var(--text);font-family:'DM Mono',monospace;font-size:11px;padding:0 8px;min-width:100px}
+    .sched-select:focus{outline:none;border-color:var(--accent)}
+    .sched-time-input{min-width:52px;width:52px;text-align:center}
+    .sched-select.sched-time-invalid{border-color:var(--error)}
+    #sched-cron-preview.sched-time-error{color:var(--error)}
+    .sched-input{height:36px;background:var(--bg-panel);border:1px solid var(--border-hi);border-radius:4px;color:var(--text);font-family:'DM Mono',monospace;font-size:11px;padding:0 10px}
+    .sched-input:focus{outline:none;border-color:var(--accent)}
+    .sched-input::placeholder{color:var(--text-dim)}
+
+    /* DAG GROUP CARDS */
+    .dag-group-card{background:var(--bg-panel);border:1px solid var(--border);border-radius:8px;overflow:hidden;transition:border-color .15s;margin-bottom:2px}
+    .dag-group-card:hover{border-color:var(--border-hi)}
+    .dag-group-header{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--border);background:rgba(0,0,0,0.15);cursor:pointer}
+    .dag-group-icon{width:28px;height:28px;border-radius:4px;display:flex;align-items:center;justify-content:center;font-family:'DM Mono',monospace;font-size:10px;font-weight:500;flex-shrink:0;background:rgba(0,212,255,0.08);border:1px solid rgba(0,212,255,0.2);color:var(--accent)}
+    .dag-group-name{font-family:'DM Mono',monospace;font-size:11px;font-weight:500;color:var(--text);flex:1}
+    .dag-group-count{font-family:'DM Mono',monospace;font-size:10px;color:var(--text-dim);padding:2px 7px;border-radius:3px;background:rgba(255,255,255,0.04);border:1px solid var(--border)}
+    .dag-group-chevron{font-size:10px;color:var(--text-dim);transition:transform 0.2s}
+    .dag-group-card.open .dag-group-chevron{transform:rotate(180deg)}
+    .dag-group-body{display:none;padding:10px 14px;display:flex;flex-direction:column;gap:8px}
+    .dag-group-card.open .dag-group-body{display:flex}
+
+    /* individual dag item inside a group */
+    .dag-item{background:rgba(0,0,0,0.2);border:1px solid var(--border);border-radius:6px;overflow:hidden}
+    .dag-item.hardcoded{border-left:2px solid rgba(0,212,255,.3)}
+    .dag-item.generated{border-left:2px solid rgba(167,139,250,.3)}
+    .dag-item-header{display:flex;align-items:center;gap:10px;padding:10px 14px}
+    .dag-item-icon{width:28px;height:28px;border-radius:4px;display:flex;align-items:center;justify-content:center;font-family:'DM Mono',monospace;font-size:11px;font-weight:500;flex-shrink:0}
+    .dag-item-icon.hardcoded{background:rgba(0,212,255,.08);border:1px solid rgba(0,212,255,.2);color:var(--accent)}
+    .dag-item-icon.generated{background:rgba(167,139,250,.08);border:1px solid rgba(167,139,250,.2);color:var(--train-col)}
+    .dag-item-info{flex:1;min-width:0}
+    .dag-item-name{font-size:12px;font-weight:500;color:var(--text);display:flex;align-items:center;gap:6px}
+    .dag-item-desc{font-family:'DM Mono',monospace;font-size:10px;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .dag-hardcoded-pill{font-family:'DM Mono',monospace;font-size:9px;padding:1px 6px;border-radius:3px;border:1px solid rgba(0,212,255,.25);color:var(--accent);background:rgba(0,212,255,.06);letter-spacing:.05em;text-transform:uppercase;flex-shrink:0}
+    .dag-item-actions{display:flex;align-items:center;gap:6px;flex-shrink:0}
+    .dag-item-body{padding:0 14px 12px;display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end}
+    .dag-meta-row{display:flex;gap:12px;flex-wrap:wrap;flex:1}
+    .dag-meta-item{display:flex;flex-direction:column;gap:2px}
+    .dag-meta-label{font-family:'DM Mono',monospace;font-size:9px;letter-spacing:.1em;text-transform:uppercase;color:var(--text-dim)}
+    .dag-meta-value{font-family:'DM Mono',monospace;font-size:11px;color:var(--text-muted)}
+    .dag-meta-value.accent{color:var(--accent)}
+    .dag-meta-value.success{color:var(--success)}
+    .dag-cron-edit{display:flex;align-items:center;gap:6px}
+    .dag-cron-input{height:28px;background:var(--bg-input);border:1px solid var(--border-hi);border-radius:3px;color:var(--text);font-family:'DM Mono',monospace;font-size:11px;padding:0 8px;width:130px;transition:border-color .15s}
+    .dag-cron-input:focus{outline:none;border-color:var(--accent)}
+    .dag-cron-save{height:28px;padding:0 10px;border-radius:3px;border:1px solid rgba(0,212,255,.3);background:rgba(0,212,255,.06);font-family:'DM Mono',monospace;font-size:10px;color:var(--accent);cursor:pointer;transition:all .15s}
+    .dag-cron-save:hover{background:rgba(0,212,255,.14)}
+    .dag-trigger-btn{height:28px;padding:0 12px;border-radius:3px;border:1px solid rgba(0,232,154,.25);background:rgba(0,232,154,.06);font-family:'DM Mono',monospace;font-size:10px;color:var(--success);cursor:pointer;transition:all .15s;letter-spacing:.05em;text-transform:uppercase}
+    .dag-trigger-btn:hover{background:rgba(0,232,154,.14);border-color:var(--success)}
+    .dag-trigger-btn:disabled{opacity:.4;cursor:not-allowed}
+    .dag-pause-btn{height:28px;padding:0 10px;border-radius:3px;border:1px solid;font-family:'DM Mono',monospace;font-size:10px;font-weight:500;letter-spacing:.05em;text-transform:uppercase;cursor:pointer;transition:all .15s}
+    .dag-pause-btn.active{color:var(--success);border-color:rgba(0,232,154,.3);background:rgba(0,232,154,.07)}
+    .dag-pause-btn.active:hover{background:rgba(0,232,154,.14)}
+    .dag-pause-btn.paused{color:var(--text-dim);border-color:var(--border-hi);background:transparent}
+    .dag-pause-btn.paused:hover{color:var(--warn);border-color:var(--warn)}
+    .dag-del-btn{background:none;border:none;color:var(--text-dim);cursor:pointer;font-size:14px;padding:3px 5px;transition:color .15s}
+    .dag-del-btn:hover{color:var(--error)}
+    .run-state{display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:3px;font-family:'DM Mono',monospace;font-size:10px;font-weight:500;letter-spacing:.05em;text-transform:uppercase;border:1px solid}
+    .run-state::before{content:'';width:5px;height:5px;border-radius:50%;flex-shrink:0}
+    .run-state.success{color:var(--success);border-color:rgba(0,232,154,.25);background:rgba(0,232,154,.08)}
+    .run-state.success::before{background:var(--success)}
+    .run-state.running{color:var(--warn);border-color:rgba(255,179,71,.25);background:rgba(255,179,71,.08)}
+    .run-state.running::before{background:var(--warn);animation:pulse 1s infinite}
+    .run-state.failed{color:var(--error);border-color:rgba(255,85,85,.25);background:rgba(255,85,85,.08)}
+    .run-state.failed::before{background:var(--error)}
+    .run-state.none{color:var(--text-dim);border-color:var(--border);background:transparent}
+    .run-state.none::before{background:var(--text-dim)}
+    .dag-list{display:flex;flex-direction:column;gap:10px}
+    .dag-loading{padding:40px 24px;text-align:center;font-family:'DM Mono',monospace;font-size:12px;color:var(--text-dim);line-height:2.2}
+    .dag-empty{padding:40px 24px;text-align:center;font-family:'DM Mono',monospace;font-size:12px;color:var(--text-dim);line-height:2.2}
+
+    /* ══ ACCURACY RECORDS (formerly Schedule Log) ══ */
+    .ar-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+    .ar-filter-select{height:34px;background:var(--bg-panel);border:1px solid var(--border-hi);border-radius:4px;color:var(--text);font-family:'DM Mono',monospace;font-size:11px;padding:0 8px;min-width:140px}
+    .ar-filter-select:focus{outline:none;border-color:var(--accent)}
+    .ar-filter-label{font-family:'DM Mono',monospace;font-size:10px;color:var(--text-dim);letter-spacing:.08em;text-transform:uppercase}
+    .ph-stat-strip{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+    .ph-stat-card{background:var(--bg-panel);border:1px solid var(--border);border-radius:6px;padding:12px 14px}
+    .ph-stat-label{font-family:'DM Mono',monospace;font-size:9px;letter-spacing:.12em;text-transform:uppercase;color:var(--text-dim);margin-bottom:4px}
+    .ph-stat-value{font-family:'DM Mono',monospace;font-size:22px;font-weight:500;color:var(--text);line-height:1}
+    .ph-stat-value.success{color:var(--success)}
+    .ph-stat-value.warn{color:var(--warn)}
+    .ph-stat-sub{font-family:'DM Mono',monospace;font-size:10px;color:var(--text-dim);margin-top:3px}
+    .ph-chart-panel{background:var(--bg-panel);border:1px solid var(--border);border-radius:8px;overflow:hidden}
+    .ph-chart-head{padding:10px 16px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between}
+    .ph-chart-label{font-family:'DM Mono',monospace;font-size:10px;letter-spacing:.15em;text-transform:uppercase;color:var(--text-muted)}
+    .ph-chart-legend{display:flex;gap:14px}
+    .ph-legend-item{display:flex;align-items:center;gap:5px;font-family:'DM Mono',monospace;font-size:10px;color:var(--text-dim)}
+    .ph-legend-dot{width:8px;height:8px;border-radius:50%;flex-shrink:0}
+    .ph-hist-panel{background:var(--bg-panel);border:1px solid var(--border);border-radius:8px;overflow:hidden}
+    .ph-hist-head{padding:10px 16px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between}
+    .ph-hist-label{font-family:'DM Mono',monospace;font-size:10px;letter-spacing:.15em;text-transform:uppercase;color:var(--text-muted)}
+    .ph-hist-count{font-family:'DM Mono',monospace;font-size:10px;color:var(--text-dim)}
+    .ph-hist-table{width:100%;border-collapse:collapse}
+    .ph-hist-table thead tr{border-bottom:1px solid var(--border)}
+    .ph-hist-table th{font-family:'DM Mono',monospace;font-size:9px;letter-spacing:.12em;text-transform:uppercase;color:var(--text-dim);padding:9px 14px;text-align:left;font-weight:400;white-space:nowrap}
+    .ph-hist-table td{padding:11px 14px;border-bottom:1px solid rgba(30,37,48,.5);font-family:'DM Mono',monospace;font-size:11px;color:var(--text-muted);vertical-align:middle}
+    .ph-hist-table tbody tr:hover{background:rgba(0,212,255,.04)}
+    .ph-hist-table tbody tr:last-child td{border-bottom:none}
+    .acc-bar-cell{display:flex;align-items:center;gap:8px}
+    .acc-track{flex:0 0 70px;height:3px;background:var(--border);border-radius:2px;overflow:hidden}
+    .acc-fill{height:100%;border-radius:2px;transition:width .3s}
+    .acc-fill.hi{background:var(--success)}
+    .acc-fill.mid{background:var(--warn)}
+    .acc-fill.lo{background:var(--error)}
+    .acc-num{font-family:'DM Mono',monospace;font-size:11px;color:var(--text);min-width:42px}
+    .job-pill{display:inline-flex;align-items:center;padding:2px 7px;border-radius:3px;font-size:10px;font-weight:500;border:1px solid;cursor:pointer;transition:all .12s;margin-right:3px}
+    .job-pill.train{color:var(--train-col);border-color:rgba(167,139,250,.25);background:rgba(167,139,250,.08)}
+    .job-pill.train:hover{background:rgba(167,139,250,.2)}
+    .job-pill.run{color:var(--run-col);border-color:rgba(52,211,153,.25);background:rgba(52,211,153,.08)}
+    .job-pill.run:hover{background:rgba(52,211,153,.2)}
+    .ph-empty{padding:50px 24px;text-align:center;font-family:'DM Mono',monospace;font-size:12px;color:var(--text-dim);line-height:2.2}
+    .btn-pub-row{height:24px;padding:0 10px;border-radius:3px;border:1px solid rgba(0,212,255,.25);background:rgba(0,212,255,.06);font-family:'DM Mono',monospace;font-size:10px;color:var(--accent);cursor:pointer;transition:all .15s;white-space:nowrap}
+    .btn-pub-row:hover{background:rgba(0,212,255,.14);border-color:var(--accent)}
+    .ph-tog-btn{height:26px;padding:0 12px;border-radius:3px;border:1px solid var(--border-hi);background:transparent;font-family:'DM Mono',monospace;font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:var(--text-dim);cursor:pointer;transition:all .15s}
+    .ph-tog-btn:hover{color:var(--text-muted);border-color:var(--text-dim)}
+    .ph-tog-active-acc{color:var(--success)!important;border-color:rgba(0,232,154,.45)!important;background:rgba(0,232,154,.1)!important}
+    .ph-tog-active-sma{color:var(--warn)!important;border-color:rgba(255,179,71,.45)!important;background:rgba(255,179,71,.1)!important}
+    .ph-tog-active-both{color:var(--text)!important;border-color:var(--border-hi)!important;background:rgba(255,255,255,.06)!important}
+    .ph-legend-item.ph-leg-dimmed{opacity:.25}
+
+    /* ══ PUBLISH VIEW ══ */
+    .publish-layout{display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:start}
+    .publish-hero{background:rgba(0,212,255,0.04);border:1px solid rgba(0,212,255,0.15);border-radius:8px;padding:14px 16px;display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+    .publish-hero-info{display:flex;flex-direction:column;gap:4px}
+    .publish-hero-label{font-family:'DM Mono',monospace;font-size:9px;letter-spacing:.15em;text-transform:uppercase;color:var(--text-muted)}
+    .publish-hero-tag{font-family:'DM Mono',monospace;font-size:18px;font-weight:500;color:var(--accent)}
+    .publish-hero-sub{font-family:'DM Mono',monospace;font-size:10px;color:var(--text-dim)}
+    .version-card{background:var(--bg-panel);border:1px solid var(--border);border-radius:6px;overflow:hidden;transition:border-color .15s}
+    .version-card:hover{border-color:var(--border-hi)}
+    .version-card.is-latest{border-color:rgba(0,232,154,.35)}
+    .version-card-header{display:flex;align-items:center;gap:10px;padding:10px 14px}
+    .version-tag{font-family:'DM Mono',monospace;font-size:13px;font-weight:500;color:var(--text)}
+    .version-latest-badge{font-family:'DM Mono',monospace;font-size:9px;padding:2px 7px;border-radius:3px;border:1px solid rgba(0,232,154,.3);background:rgba(0,232,154,.08);color:var(--success);letter-spacing:.05em;text-transform:uppercase}
+    .version-meta{display:flex;gap:12px;flex-wrap:wrap;flex:1;justify-content:flex-end;align-items:center}
+    .version-meta-item{font-family:'DM Mono',monospace;font-size:10px;color:var(--text-dim);display:flex;gap:5px}
+    .version-meta-item span{color:var(--text-muted)}
+    .version-del-btn{background:none;border:none;color:var(--text-dim);cursor:pointer;font-size:13px;padding:3px 5px;transition:color .15s;flex-shrink:0}
+    .version-del-btn:hover:not(:disabled){color:var(--error)}
+    .version-del-btn:disabled{opacity:.25;cursor:not-allowed}
+    .version-notes{padding:0 14px 8px;font-family:'DM Mono',monospace;font-size:11px;color:var(--text-muted);line-height:1.6}
+    .version-files-toggle{padding:0 14px 10px;display:flex;gap:8px;align-items:center}
+    .btn-toggle-files{background:none;border:1px solid var(--border);border-radius:3px;color:var(--text-dim);font-family:'DM Mono',monospace;font-size:10px;padding:3px 9px;cursor:pointer;transition:all .15s}
+    .btn-toggle-files:hover{color:var(--accent);border-color:var(--accent)}
+    .version-file-list{padding:0 14px 12px;display:flex;flex-direction:column;gap:3px}
+    .version-file-item{display:flex;align-items:center;gap:8px;font-family:'DM Mono',monospace;font-size:10px;color:var(--text-muted);padding:3px 0}
+    .version-file-item a{color:var(--accent);text-decoration:none;font-size:10px;margin-left:auto;opacity:.7;transition:opacity .15s}
+    .version-file-item a:hover{opacity:1}
+    .pub-model-sel{height:36px;background:var(--bg-input);border:1px solid var(--border-hi);border-radius:4px;color:var(--text);font-family:'DM Mono',monospace;font-size:12px;padding:0 10px;width:100%}
+    .pub-model-sel:focus{outline:none;border-color:var(--accent)}
+    .acc-lookup{display:flex;gap:6px;align-items:center}
+    .acc-lookup-result{font-family:'DM Mono',monospace;font-size:11px;color:var(--success)}
+    .versions-list{display:flex;flex-direction:column;gap:8px}
+    .versions-empty{padding:32px 16px;text-align:center;font-family:'DM Mono',monospace;font-size:12px;color:var(--text-dim);line-height:2}
+
+    /* ── toast ── */
+    .toast{position:fixed;top:20px;right:20px;z-index:9999;min-width:260px;max-width:400px;padding:14px 18px;border-radius:6px;border:1px solid;font-family:'DM Mono',monospace;font-size:12px;line-height:1.5;display:flex;align-items:flex-start;gap:12px;box-shadow:0 8px 32px rgba(0,0,0,0.5);transform:translateX(calc(100% + 24px));transition:transform 0.3s cubic-bezier(0.34,1.56,0.64,1);cursor:pointer}
+    .toast.show{transform:translateX(0)}
+    .toast.done{background:rgba(0,30,20,0.97);border-color:var(--success);color:var(--success)}
+    .toast.error{background:rgba(30,5,5,0.97);border-color:var(--error);color:var(--error)}
+    .toast.warn{background:rgba(30,20,0,0.97);border-color:var(--warn);color:var(--warn)}
+    .toast-icon{font-size:16px;line-height:1;flex-shrink:0}
+    .toast-body{flex:1}
+    .toast-title{font-weight:500;letter-spacing:0.05em;margin-bottom:2px}
+    .toast-msg{opacity:0.75;font-size:11px}
+
+    /* ── info modals ── */
+    .info-modal-overlay{position:fixed;inset:0;z-index:8000;pointer-events:none;display:flex;align-items:center;justify-content:center;background:transparent;transition:background 0.2s;padding:24px}
+    .info-modal-overlay.active{pointer-events:all;background:rgba(0,0,0,0.55)}
+    .info-modal{min-width:320px;max-width:620px;width:100%;max-height:88vh;display:flex;flex-direction:column;background:#0b1018;border:1px solid var(--border-hi);border-radius:8px;box-shadow:0 24px 64px rgba(0,0,0,0.85),0 0 0 1px rgba(0,212,255,0.06);overflow:hidden;opacity:0;transform:translateY(16px) scale(0.97);transition:opacity 0.2s ease,transform 0.2s cubic-bezier(0.34,1.2,0.64,1);pointer-events:none}
+    #dataset-modal{max-width:880px;max-height:92vh}
+    #publish-modal{max-width:500px}
+    .info-modal.show{opacity:1;transform:translateY(0) scale(1);pointer-events:all}
+    .im-header{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid var(--border);background:rgba(0,0,0,0);flex-shrink:0}
+    .im-title{font-family:'DM Mono',monospace;font-size:10px;font-weight:500;letter-spacing:0.15em;text-transform:uppercase;color:var(--accent)}
+    .im-close{background:none;border:none;color:var(--text-dim);cursor:pointer;font-size:14px;line-height:1;padding:2px 4px;transition:color 0.12s}
+    .im-close:hover{color:var(--text)}
+    .im-body{padding:14px;display:flex;flex-direction:column;gap:10px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--border) transparent}
+    .im-row{display:flex;flex-direction:column;gap:3px}
+    .im-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+    .im-label{font-family:'DM Mono',monospace;font-size:9px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-dim)}
+    .im-value{font-family:'DM Mono',monospace;font-size:11px;color:var(--text);word-break:break-word;line-height:1.5}
+    .im-value.accent{color:var(--accent)}
+    .im-value.muted{color:var(--text-muted)}
+    .im-value.success{color:var(--success)}
+    .im-value.warn{color:var(--warn)}
+    .im-divider{height:1px;background:var(--border);margin:2px 0}
+    .im-section-title{font-family:'DM Mono',monospace;font-size:10px;font-weight:500;letter-spacing:0.15em;text-transform:uppercase;color:var(--text-muted);margin-top:4px}
+    .im-badge-row{display:flex;gap:6px;flex-wrap:wrap}
+    .im-badge{font-family:'DM Mono',monospace;font-size:10px;padding:2px 8px;border-radius:3px;border:1px solid;font-weight:500;letter-spacing:0.05em;text-transform:uppercase}
+    .im-badge.model-type{color:var(--accent);border-color:rgba(0,212,255,0.25);background:rgba(0,212,255,0.07)}
+    .im-badge.gluon{color:var(--success);border-color:rgba(0,232,154,0.25);background:rgba(0,232,154,0.07)}
+    .im-badge.custom{color:var(--warn);border-color:rgba(255,179,71,0.25);background:rgba(255,179,71,0.07)}
+    .im-filelist{display:flex;flex-direction:column;gap:3px;max-height:160px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--border) transparent}
+    .im-file{font-family:'DM Mono',monospace;font-size:10px;color:var(--text-muted);padding:4px 8px;border-radius:3px;background:rgba(255,255,255,0.02);display:flex;align-items:center;gap:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .im-file-icon{flex-shrink:0;font-size:12px;opacity:0.6}
+    .im-empty{font-family:'DM Mono',monospace;font-size:11px;color:var(--text-dim);text-align:center;padding:8px 0}
+    .im-table-wrap{max-height:480px;overflow:auto;border:1px solid var(--border);border-radius:4px;scrollbar-width:thin;scrollbar-color:var(--border) transparent}
+    .im-table{width:100%;border-collapse:collapse;font-family:'DM Mono',monospace;font-size:10px}
+    .im-table thead th{background:#0b1018;color:var(--text-muted);font-weight:500;letter-spacing:0.06em;text-transform:uppercase;font-size:9px;position:sticky;top:0;z-index:1}
+    .im-table th,.im-table td{padding:3px 8px;text-align:left;border-bottom:1px solid rgba(30,37,48,0.4);white-space:nowrap}
+    .im-table tbody tr:last-child td{border-bottom:none}
+    .im-table td{color:var(--text-muted)}
+    .im-table-meta{font-family:'DM Mono',monospace;font-size:10px;color:var(--text-dim);margin-top:4px}
+    .im-readme{font-family:'DM Mono',monospace;font-size:11px;color:var(--text-muted);line-height:1.8;white-space:pre-wrap;word-break:break-word;max-height:200px;overflow-y:auto;padding:10px;background:rgba(255,255,255,0.02);border:1px solid var(--border);border-radius:4px;scrollbar-width:thin;scrollbar-color:var(--border) transparent}
+
+    /* forecast preview modal */
+    .forecast-modal-img{display:block;max-width:100%;max-height:70vh;border-radius:4px;margin:0 auto;}
+    .forecast-modal-none{font-family:'DM Mono',monospace;font-size:12px;color:var(--text-dim);text-align:center;padding:32px 0;}
+
+    /* ── publish from accuracy row modal ── */
+    .pub-modal-field{display:flex;flex-direction:column;gap:4px;margin-bottom:10px}
+    .pub-modal-label{font-family:'DM Mono',monospace;font-size:9px;letter-spacing:.14em;text-transform:uppercase;color:var(--text-dim)}
+    .pub-modal-input{height:34px;background:var(--bg-input);border:1px solid var(--border-hi);border-radius:4px;color:var(--text);font-family:'DM Mono',monospace;font-size:11px;padding:0 10px}
+    .pub-modal-input:focus{outline:none;border-color:var(--accent)}
+    .pub-modal-input::placeholder{color:var(--text-dim)}
+    textarea.pub-modal-input{height:60px;padding:8px 10px;resize:vertical;line-height:1.6}
+    .pub-modal-actions{display:flex;gap:8px;margin-top:12px}
+    .btn-pub-confirm{flex:1;height:38px;border-radius:4px;border:1px solid rgba(0,212,255,.35);background:rgba(0,212,255,.07);font-family:'DM Mono',monospace;font-size:11px;color:var(--accent);cursor:pointer;transition:all .15s}
+    .btn-pub-confirm:hover{background:rgba(0,212,255,.14)}
+    .btn-pub-confirm:disabled{opacity:.4;cursor:not-allowed}
+    .btn-pub-cancel-modal{height:38px;padding:0 16px;border-radius:4px;border:1px solid var(--border-hi);background:transparent;font-family:'DM Mono',monospace;font-size:11px;color:var(--text-dim);cursor:pointer}
+    .pub-modal-info{font-family:'DM Mono',monospace;font-size:10px;color:var(--text-muted);padding:8px 10px;border-radius:4px;background:rgba(0,212,255,.04);border:1px solid rgba(0,212,255,.12)}
+    .pub-modal-error{font-family:'DM Mono',monospace;font-size:11px;color:var(--error);margin-top:6px;display:none}
+
+    /* footer */
+    .main-footer{border-top:1px solid var(--border);padding:0.6rem 1.5rem;display:flex;align-items:center;justify-content:space-between;flex-shrink:0}
+    .footer-left{font-family:'DM Mono',monospace;font-size:11px;color:var(--text-dim)}
+    .footer-right{font-family:'DM Mono',monospace;font-size:11px;color:var(--text-dim);display:flex;gap:16px}
+  </style>
+</head>
+<body>
+<div class="app">
+
+  <!-- ══ SIDEBAR ══ -->
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-header">
+      <div class="sidebar-logo-block">
+        <div class="sidebar-logo"><b>AILauncher</b></div>
+      </div>
+      <button class="btn-collapse" id="btn-collapse" onclick="toggleSidebar()" title="Toggle sidebar">⇆</button>
+    </div>
+    <nav class="sidebar-nav">
+      <button class="nav-item" id="nav-models" onclick="showView('models')">
+        <span class="nav-icon">MD</span><span class="nav-label">Models</span>
+      </button>
+      <button class="nav-item" id="nav-datasets" onclick="showView('datasets')">
+        <span class="nav-icon">DS</span><span class="nav-label">Datasets</span>
+      </button>
+      <button class="nav-item" id="nav-list" onclick="showView('list')">
+        <span class="nav-icon">JH</span><span class="nav-label">Job History</span>
+      </button>
+      <button class="nav-item" id="nav-schedules" onclick="showView('schedules')">
+        <span class="nav-icon">SC</span><span class="nav-label">Schedules</span>
+      </button>
+      <button class="nav-item" id="nav-pipeline" onclick="showView('pipeline')">
+        <span class="nav-icon">SR</span><span class="nav-label">Schedule Records</span>
+      </button>
+      <button class="nav-item" id="nav-publish" onclick="showView('publish')">
+        <span class="nav-icon">PB</span><span class="nav-label">Publish</span>
+      </button>
+    </nav>
+    <div class="sidebar-footer">
+      <div class="status-row">
+        <span class="status-pip" id="pip"></span>
+        <span class="status-text" id="status-label">idle</span>
+      </div>
+      <div class="clock" id="clock">--:--:--</div>
+    </div>
+  </aside>
+
+  <!-- ══ MAIN ══ -->
+  <div class="main">
+    <div class="main-header">
+      <span class="main-title" id="main-title">Job History</span>
+      <div class="main-actions" id="main-actions"></div>
+    </div>
+    <div class="main-body" id="main-body">
+
+      <!-- ══ LIST VIEW ══ -->
+      <div class="view active" id="view-list">
+        <div class="list-toolbar">
+          <input class="search-input" id="search-input" type="text" placeholder="Search model, dataset, type, status…" autocomplete="off"/>
+          <div class="list-pager-sm" id="jobs-pager-top" hidden>
+            <button type="button" class="pager-btn-sm" id="jobs-prev-top" onclick="jobsGoPage(-1)" title="Previous page">‹</button>
+            <span class="pager-info-sm" id="jobs-pager-info-top">1/1</span>
+            <button type="button" class="pager-btn-sm" id="jobs-next-top" onclick="jobsGoPage(1)" title="Next page">›</button>
+          </div>
+          <button class="btn-new" onclick="showView('job',null)">+ New Job</button>
+          <button class="btn-refresh-sm" onclick="loadJobs()">↻ Refresh</button>
+        </div>
+        <div class="table-wrap">
+          <table class="jobs-table">
+            <thead><tr>
+              <th>#</th><th>Model</th><th>Dataset</th><th>Type</th>
+              <th>Status</th><th>Duration</th><th>Started</th><th>Fail Reason</th>
+            </tr></thead>
+            <tbody id="jobs-tbody">
+              <tr><td colspan="8"><div class="empty-state">Loading…</div></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="list-meta">
+          <span id="jobs-count">—</span>
+          <div class="list-pager" id="jobs-pager" hidden>
+            <button type="button" class="pager-btn" id="jobs-prev" onclick="jobsGoPage(-1)">← Prev</button>
+            <span class="pager-info" id="jobs-pager-info">Page 1 of 1</span>
+            <button type="button" class="pager-btn" id="jobs-next" onclick="jobsGoPage(1)">Next →</button>
+          </div>
+          <span id="running-pill"></span>
+        </div>
+      </div>
+
+      <!-- ══ MODELS VIEW ══ -->
+      <div class="view" id="view-models">
+        <div class="add-section">
+          <div class="add-section-head"><span class="add-section-title">Add Model</span></div>
+          <div class="add-form">
+            <div class="add-field">
+              <span class="add-field-label">Name</span>
+              <input class="add-input" id="model-add-name" placeholder="e.g. Lag-Llama"/>
+            </div>
+            <div class="add-field">
+              <span class="add-field-label">Path</span>
+              <input class="add-input" id="model-add-path" placeholder="/app/models/model-name/model.pkl or another container-visible path" style="flex:1"/>
+              <button type="button" class="btn-add" style="background:transparent;border-color:var(--border-hi);color:var(--text-muted)" onclick="document.getElementById('model-pkl-picker').click()" title="Upload a .pkl or .joblib model file into /app/models">⬆ Upload File</button>
+              <input type="file" id="model-pkl-picker" accept=".pkl,.joblib" style="display:none"/>
+            </div>
+            <div id="model-upload-status" style="font-size:0.85em;color:var(--text-muted);display:none"></div>
+            <button class="btn-add" onclick="addModel()">Add Model</button>
+          </div>
+        </div>
+        <div class="models-grid" id="models-grid">
+          <div class="empty-state">Loading…</div>
+        </div>
+      </div>
+
+      <!-- ══ DATASETS VIEW ══ -->
+      <div class="view" id="view-datasets">
+        <div class="add-section">
+          <div class="add-section-head"><span class="add-section-title">Add Dataset</span></div>
+          <div class="add-form">
+            <div class="add-field">
+              <span class="add-field-label">Name</span>
+              <input class="add-input" id="dataset-add-name" placeholder="e.g. hospital"/>
+            </div>
+            <div class="add-field">
+              <span class="add-field-label">Path (optional)</span>
+              <input class="add-input" id="dataset-add-path" placeholder="Leave blank for GluonTS built-ins" style="flex:1"/>
+              <button type="button" class="btn-add" style="background:transparent;border-color:var(--border-hi);color:var(--text-muted)" onclick="document.getElementById('dataset-folder-picker').click()">📁 Browse</button>
+              <input type="file" id="dataset-folder-picker" webkitdirectory style="display:none"/>
+            </div>
+            <button class="btn-add" onclick="addDataset()">Add Dataset</button>
+          </div>
+        </div>
+        <div class="datasets-grid" id="datasets-grid">
+          <div class="empty-state">Loading…</div>
+        </div>
+      </div>
+
+      <!-- ══ JOB VIEW ══ -->
+      <div class="view" id="view-job">
+        <div class="job-view-header">
+          <button class="btn-back" onclick="showView('list')">← History</button>
+          <span class="job-view-title" id="job-view-title">New Job</span>
+          <span class="job-view-id" id="job-view-id"></span>
+        </div>
+        <div class="readonly-banner" id="readonly-banner">
+          <span class="rb-badge">READONLY</span>
+          <span>Viewing a past job. <a href="#" onclick="showView('job',null);return false;" style="color:var(--accent)">Start a new job →</a></span>
+        </div>
+        <div class="panel panel-form">
+          <div class="panel-head">
+            <div class="panel-label">Model</div>
+            <div class="panel-name" id="model-name">—</div>
+          </div>
+          <div class="panel-body">
+            <div>
+              <div class="field-label">Model</div>
+              <div class="custom-select" id="model-select-wrap">
+                <button type="button" class="cs-trigger" id="model-trigger">
+                  <span class="cs-label placeholder">— select model —</span>
+                  <span class="cs-chevron">▾</span>
+                </button>
+                <div class="cs-panel" id="model-panel"></div>
+              </div>
+              <div class="path-hint" id="model-hint"></div>
+            </div>
+            <div class="model-info" id="model-info">
+              <div class="info-chip">train: <span id="info-train">—</span></div>
+              <div class="info-chip">run: <span id="info-run">—</span></div>
+              <div class="info-chip">dataset param: <span id="info-dparam">—</span></div>
+              <div class="info-chip">estimators: <span id="info-estimators">—</span></div>
+            </div>
+            <div class="requirements-panel" id="requirements-panel"></div>
+            <div>
+              <div class="field-label">Dataset</div>
+              <div class="custom-select disabled" id="dataset-select-wrap">
+                <button type="button" class="cs-trigger" id="dataset-trigger" disabled>
+                  <span class="cs-label placeholder">— select model first —</span>
+                  <span class="cs-chevron">▾</span>
+                </button>
+                <div class="cs-panel" id="dataset-panel"></div>
+              </div>
+            </div>
+            <div class="extras-row">
+              <div class="field-label">Extra args (optional)</div>
+              <input class="extras-input" id="extra-args" type="text" placeholder="--num_samples 20 --context_length 48"/>
+            </div>
+            <div class="metrics-strip" id="metrics-strip">
+              <div class="metric-chip">status: <span id="metric-status">—</span></div>
+              <div class="metric-chip">duration: <span id="metric-duration">—</span></div>
+              <div id="metric-fail-wrap" style="display:none" class="metric-chip">reason: <span id="metric-fail" style="color:var(--error)">—</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="actions" id="actions-bar">
+          <button class="btn-action btn-train" id="btn-train" disabled>Train</button>
+          <button class="btn-action btn-run" id="btn-run" disabled>Run</button>
+          <button class="btn-action btn-pipeline" id="btn-pipeline" disabled>⬡ Pipeline</button>
+          <button class="btn-action btn-cancel" id="btn-cancel" disabled style="display:none">Cancel</button>
+        </div>
+        <div class="progress-wrap" id="progress-wrap">
+          <div class="progress-header">
+            <span class="progress-label" id="progress-label">Progress</span>
+            <span class="progress-pct" id="progress-pct">0%</span>
+          </div>
+          <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
+          <div class="progress-detail" id="progress-detail"></div>
+        </div>
+        <div class="panel log-panel">
+          <div class="log-head">
+            <span class="log-title">Output</span>
+            <button class="btn-clear" id="btn-clear">clear</button>
+          </div>
+          <div class="log-box" id="log-box">
+            <p class="sys">&gt; awaiting job…</p>
+          </div>
+        </div>
+        <div class="panel forecast-panel" id="forecast-panel">
+          <div class="panel-head"><span class="panel-label">Forecast</span></div>
+          <div class="panel-body">
+            <img id="forecast-img" class="forecast-img" alt="forecast"/>
+          </div>
+        </div>
+      </div>
+
+      <!-- ══ SCHEDULES VIEW ══ -->
+      <div class="view" id="view-schedules">
+        <div class="sched-form-panel">
+          <div class="sched-form-head">
+            <span class="sched-form-title">New Schedule</span>
+          </div>
+          <div class="sched-form-body">
+            <div class="sched-field">
+              <span class="sched-field-label">Model</span>
+              <select class="sched-select" id="sched-model-sel" style="min-width:150px">
+                <option value="">— model —</option>
+              </select>
+            </div>
+            <div class="sched-field">
+              <span class="sched-field-label">Dataset</span>
+              <select class="sched-select" id="sched-dataset-sel" style="min-width:150px">
+                <option value="">— dataset —</option>
+              </select>
+            </div>
+            <div class="sched-field">
+              <span class="sched-field-label">Time (IST)</span>
+              <div style="display:flex;gap:6px;align-items:center">
+                <input class="sched-select sched-time-input" id="sched-ist-hour" list="sched-ist-hour-list" type="text" inputmode="numeric" placeholder="hr" maxlength="2" autocomplete="off"/>
+                <datalist id="sched-ist-hour-list">
+                  <option value="1"><option value="2"><option value="3"><option value="4"><option value="5"><option value="6">
+                  <option value="7"><option value="8"><option value="9"><option value="10"><option value="11"><option value="12">
+                </datalist>
+                <input class="sched-select sched-time-input" id="sched-ist-minute" list="sched-ist-minute-list" type="text" inputmode="numeric" placeholder="min" maxlength="2" autocomplete="off"/>
+                <datalist id="sched-ist-minute-list"></datalist>
+                <select class="sched-select" id="sched-ist-ampm" style="min-width:65px">
+                  <option value="am">AM</option>
+                  <option value="pm">PM</option>
+                </select>
+                <select class="sched-select" id="sched-ist-days" style="min-width:110px">
+                  <option value="*">Every day</option>
+                  <option value="1-5">Weekdays</option>
+                  <option value="6,0">Weekends</option>
+                  <option value="1">Monday</option><option value="2">Tuesday</option>
+                  <option value="3">Wednesday</option><option value="4">Thursday</option>
+                  <option value="5">Friday</option>
+                </select>
+              </div>
+              <div style="font-family:'DM Mono',monospace;font-size:9px;color:var(--text-dim);margin-top:3px" id="sched-cron-preview">— select a time —</div>
+            </div>
+            <div class="sched-field">
+              <span class="sched-field-label">Description</span>
+              <input class="sched-input" id="sched-desc-input" placeholder="Optional label" style="width:200px"/>
+            </div>
+            <button class="btn-add" onclick="addDag()" style="align-self:flex-end">+ Create Schedule</button>
+          </div>
+        </div>
+        <div class="list-meta"><span id="sched-count">—</span></div>
+        <div class="sched-section-head">
+          <span class="sched-section-title">Airflow Pipelines</span>
+          <button class="btn-refresh-sm" onclick="loadSchedules()">↻ Refresh</button>
+        </div>
+        <!-- DAGs are grouped by model×dataset pair -->
+        <div class="dag-list" id="dag-list">
+          <div class="dag-loading">Loading DAGs from Airflow…</div>
+        </div>
+      </div>
+
+      <!-- ══ ACCURACY RECORDS VIEW (formerly Schedule Log) ══ -->
+      <div class="view" id="view-pipeline">
+        <div class="ar-toolbar">
+          <div style="flex:1">
+            <div style="font-family:'DM Mono',monospace;font-size:10px;letter-spacing:.15em;text-transform:uppercase;color:var(--text-muted)">Accuracy Records</div>
+            <div style="font-family:'DM Mono',monospace;font-size:10px;color:var(--text-dim);margin-top:2px">All pipeline run results</div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <span class="ar-filter-label">Filter by:</span>
+            <select class="ar-filter-select" id="ar-filter-model" onchange="applyArFilters()">
+              <option value="">All models</option>
+            </select>
+            <select class="ar-filter-select" id="ar-filter-dataset" onchange="applyArFilters()">
+              <option value="">All datasets</option>
+            </select>
+            <button class="btn-refresh-sm" onclick="loadPipelineHistory()">↻ Refresh</button>
+          </div>
+        </div>
+        <div id="ph-sched-slot"></div>
+        <div class="ph-stat-strip" id="ph-stat-strip" style="display:none">
+          <div class="ph-stat-card">
+            <div class="ph-stat-label">Total runs</div>
+            <div class="ph-stat-value" id="ph-stat-runs">—</div>
+            <div class="ph-stat-sub" id="ph-stat-runs-sub"></div>
+          </div>
+          <div class="ph-stat-card">
+            <div class="ph-stat-label">Best accuracy</div>
+            <div class="ph-stat-value success" id="ph-stat-best">—</div>
+            <div class="ph-stat-sub" id="ph-stat-best-sub"></div>
+          </div>
+          <div class="ph-stat-card">
+            <div class="ph-stat-label">Latest sMAPE</div>
+            <div class="ph-stat-value warn" id="ph-stat-smape">—</div>
+            <div class="ph-stat-sub" id="ph-stat-smape-sub"></div>
+          </div>
+          <div class="ph-stat-card">
+            <div class="ph-stat-label">Latest RMSE</div>
+            <div class="ph-stat-value" id="ph-stat-rmse">—</div>
+            <div class="ph-stat-sub" id="ph-stat-rmse-sub"></div>
+          </div>
+        </div>
+        <div class="ph-chart-panel" id="ph-chart-panel" style="display:none">
+          <div class="ph-chart-head">
+            <span class="ph-chart-label">Model Accuracy Chart</span>
+            <div style="display:flex;gap:12px;align-items:center">
+              <div class="ph-chart-legend" id="ph-chart-legend">
+                <div class="ph-legend-item" id="ph-leg-acc"><div class="ph-legend-dot" style="background:#00e89a"></div>accuracy %</div>
+                <div class="ph-legend-item" id="ph-leg-sma"><div class="ph-legend-dot" style="background:#ffb347"></div>sMAPE</div>
+              </div>
+              <div style="display:flex;gap:5px" id="ph-chart-toggle">
+                <button class="ph-tog-btn ph-tog-active-acc" id="ph-tog-acc" onclick="phSetView('acc')">Accuracy</button>
+                <button class="ph-tog-btn" id="ph-tog-sma" onclick="phSetView('sma')">sMAPE</button>
+                <button class="ph-tog-btn" id="ph-tog-both" onclick="phSetView('both')">Both</button>
+              </div>
+            </div>
+          </div>
+          <div style="padding:12px 16px 16px">
+            <div style="position:relative;width:100%;height:180px">
+              <canvas id="ph-acc-chart"></canvas>
+            </div>
+          </div>
+        </div>
+        <div class="ph-hist-panel">
+          <div class="ph-hist-head">
+            <span class="ph-hist-label">Run history</span>
+            <span class="ph-hist-count" id="ph-hist-count">—</span>
+          </div>
+          <table class="ph-hist-table">
+            <thead><tr>
+              <th>#</th><th>Model</th><th>Dataset</th><th>Recorded at</th>
+              <th>Accuracy</th><th>sMAPE</th><th>RMSE</th><th>Train job</th><th>Run job</th><th></th>
+            </tr></thead>
+            <tbody id="ph-hist-tbody">
+              <tr><td colspan="10"><div class="ph-empty">Loading…</div></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- ══ PUBLISH VIEW ══ -->
+      <div class="view" id="view-publish">
+        <div class="panel panel-form">
+          <div class="panel-head"><span class="panel-label">Model</span></div>
+          <div class="panel-body">
+            <div>
+              <div class="field-label">Select model to publish</div>
+              <select class="pub-model-sel" id="pub-model-sel" onchange="onPubModelChange()">
+                <option value="">— select model —</option>
+              </select>
+            </div>
+          </div>
+        </div>
+        <div id="pub-hero" style="display:none" class="publish-hero">
+          <div class="publish-hero-info">
+            <div class="publish-hero-label">vlatest resolves to</div>
+            <div class="publish-hero-tag" id="pub-hero-tag">—</div>
+            <div class="publish-hero-sub" id="pub-hero-sub">— files</div>
+          </div>
+        </div>
+        <div class="publish-layout">
+          <div class="panel panel-form">
+            <div class="panel-head"><span class="panel-label">Publish New Version</span></div>
+            <div class="panel-body">
+              <div>
+                <div class="field-label">Version tag (leave blank to auto-increment)</div>
+                <input class="add-input" id="pub-tag-input" placeholder="e.g. v2 — blank = auto" style="width:100%"/>
+              </div>
+              <div>
+                <div class="field-label">Link to job (optional — attaches accuracy)</div>
+                <div class="acc-lookup">
+                  <input class="add-input" id="pub-job-input" placeholder="Job ID" type="number" min="1" style="width:110px" oninput="onPubJobLookup()"/>
+                  <span class="acc-lookup-result" id="pub-acc-result"></span>
+                </div>
+              </div>
+              <div>
+                <div class="field-label">Release notes</div>
+                <textarea class="add-input" id="pub-notes-input" placeholder="What changed in this version?" style="height:72px;resize:vertical;padding:8px 10px;line-height:1.6"></textarea>
+              </div>
+              <button class="btn-action btn-train" id="pub-submit-btn" onclick="submitPublish()" style="margin-top:4px">↑ Publish</button>
+              <div id="pub-form-error" style="display:none;font-family:'DM Mono',monospace;font-size:11px;color:var(--error);margin-top:4px"></div>
+            </div>
+          </div>
+          <div>
+            <div class="sched-section-head" style="margin-bottom:10px">
+              <span class="sched-section-title">Version History</span>
+              <button class="btn-refresh-sm" onclick="loadPublishView()">↻ Refresh</button>
+            </div>
+            <div class="versions-list" id="versions-list">
+              <div class="versions-empty">Select a model to see published versions.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </div><!-- main-body -->
+    <div class="main-footer">
+      <span class="footer-left" id="footer-job">no job running</span>
+      <div class="footer-right">
+        <span id="footer-poll">REST polling</span>
+        <span>port 5557</span>
+      </div>
+    </div>
+  </div><!-- main -->
+</div><!-- app -->
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
+
+<div class="toast" id="toast">
+  <span class="toast-icon" id="toast-icon">✓</span>
+  <div class="toast-body">
+    <div class="toast-title" id="toast-title"></div>
+    <div class="toast-msg" id="toast-msg"></div>
+  </div>
+</div>
+
+<!-- MODEL INFO MODAL -->
+<div class="info-modal-overlay" id="model-modal-overlay">
+  <div class="info-modal" id="model-modal">
+    <div class="im-header">
+      <span class="im-title">Model Info</span>
+      <button class="im-close" onclick="closeInfoModal('model')">✕</button>
+    </div>
+    <div class="im-body" id="model-modal-body"></div>
+  </div>
+</div>
+
+<!-- DATASET INFO MODAL -->
+<div class="info-modal-overlay" id="dataset-modal-overlay">
+  <div class="info-modal" id="dataset-modal">
+    <div class="im-header">
+      <span class="im-title">Dataset Info</span>
+      <button class="im-close" onclick="closeInfoModal('dataset')">✕</button>
+    </div>
+    <div class="im-body" id="dataset-modal-body"></div>
+  </div>
+</div>
+
+<!-- PUBLISH FROM ACCURACY ROW MODAL -->
+<div class="info-modal-overlay" id="publish-modal-overlay">
+  <div class="info-modal" id="publish-modal">
+    <div class="im-header">
+      <span class="im-title">Publish Model Version</span>
+      <button class="im-close" onclick="closeInfoModal('publish')">✕</button>
+    </div>
+    <div class="im-body" id="publish-modal-body">
+      <div class="pub-modal-info" id="pub-modal-info">—</div>
+      <div class="pub-modal-field">
+        <div class="pub-modal-label">Version tag (blank = auto-increment)</div>
+        <input class="pub-modal-input" id="pub-modal-tag" placeholder="e.g. v2 — blank = auto"/>
+      </div>
+      <div class="pub-modal-field">
+        <div class="pub-modal-label">Release notes</div>
+        <textarea class="pub-modal-input" id="pub-modal-notes" placeholder="Optional notes…"></textarea>
+      </div>
+      <div class="pub-modal-error" id="pub-modal-error"></div>
+      <div class="pub-modal-actions">
+        <button class="btn-pub-confirm" id="pub-modal-confirm-btn" onclick="confirmRowPublish()">↑ Publish</button>
+        <button class="btn-pub-cancel-modal" onclick="closeInfoModal('publish')">Cancel</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- FORECAST PREVIEW MODAL -->
+<div class="info-modal-overlay" id="forecast-modal-overlay">
+  <div class="info-modal" id="forecast-modal" style="max-width:780px">
+    <div class="im-header">
+      <span class="im-title" id="forecast-modal-title">Forecast</span>
+      <button class="im-close" onclick="closeInfoModal('forecast')">✕</button>
+    </div>
+    <div class="im-body" id="forecast-modal-body" style="align-items:center">
+      <div class="forecast-modal-none">Loading…</div>
+    </div>
+  </div>
+</div>
+
+<script>
+const BACKEND = "http://localhost:5557";
+
+// ── state ─────────────────────────────────────────────────────────────────────
+let viewingJobId      = null;
+let selectedModelId   = null;
+let selectedDatasetId = null;
+let modelValid        = false;
+let pollerHandle      = null;
+let listRefreshHandle = null;
+let logOffset         = 0;
+let modelsCache       = [];
+let datasetsCache     = [];
+let sidebarCollapsed  = localStorage.getItem('sidebarCollapsed') === 'true';
+let allAccuracyRows   = []; // for filter
+let rowPublishContext  = null; // { modelName, modelId, jobId, accuracy }
+let modelPreflightOk   = true;
+let requirementsTimer  = null;
+
+function showVersionForecast(modelId, tag, jobId){
+  const model=modelsCache.find(m=>m.id===modelId);
+  const name=model?model.name:'Model';
+  document.getElementById('forecast-modal-title').textContent=`Forecast — ${name} ${tag}`;
+  const body=document.getElementById('forecast-modal-body');
+  body.innerHTML='<div class="forecast-modal-none">Loading…</div>';
+  openInfoModal('forecast');
+  const img=new Image();
+  const url=`${BACKEND}/api/jobs/${jobId}/forecast.png?t=${Date.now()}`;
+  img.onload=()=>{ body.innerHTML=`<img class="forecast-modal-img" src="${url}" alt="forecast"/>`; };
+  img.onerror=()=>{ body.innerHTML='<div class="forecast-modal-none">No forecast image found for this job.</div>'; };
+  img.src=url;
+}
+
+// ── sidebar ───────────────────────────────────────────────────────────────────
+function toggleSidebar(){
+  sidebarCollapsed = !sidebarCollapsed;
+  localStorage.setItem('sidebarCollapsed', sidebarCollapsed);
+  document.getElementById('sidebar').classList.toggle('collapsed', sidebarCollapsed);
+}
+if(sidebarCollapsed) document.getElementById('sidebar').classList.add('collapsed');
+
+// ── helpers ───────────────────────────────────────────────────────────────────
+function esc(s){ return String(s==null?"":s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]) }
+function escAttr(s){ return esc(s).replace(/`/g,'&#96;') }
+function fmtMs(ms){ if(!ms||ms<=0)return"—"; const s=Math.floor(ms/1000),m=Math.floor(s/60),h=Math.floor(m/60); if(h>0)return`${h}h ${m%60}m`; if(m>0)return`${m}m ${s%60}s`; return`${s}s` }
+function fmtDate(ts){ if(!ts)return"—"; const d=new Date(ts); return d.toLocaleDateString("en-GB",{day:"2-digit",month:"short"})+" "+d.toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit"}) }
+function lineClass(l){ if(l.startsWith("[DONE]"))return"done"; if(l.startsWith("[ERROR]"))return"fail"; if(l.startsWith("[CANCEL"))return"sys"; if(l.startsWith("[launcher]"))return"sys"; if(l.includes("DeprecationWarning")||l.includes("pkg_resources")||l.startsWith("WARNING"))return"sys"; return"out" }
+function fileIcon(name){ if(name.endsWith('.py'))return'🐍'; if(name.endsWith('.csv')||name.endsWith('.tsv'))return'📊'; if(name.endsWith('.json'))return'📋'; if(name.endsWith('.pt')||name.endsWith('.pth')||name.endsWith('.ckpt')||name.endsWith('.safetensors'))return'🧠'; if(name.endsWith('.txt')||name.endsWith('.md'))return'📄'; if(name.endsWith('.yaml')||name.endsWith('.yml'))return'⚙️'; return'📁'; }
+
+setInterval(()=>{ document.getElementById("clock").textContent=new Date().toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit",second:"2-digit"}) },1000);
+
+// ── toast ─────────────────────────────────────────────────────────────────────
+let toastTimer;
+const toastEl=document.getElementById("toast");
+toastEl.addEventListener("click",()=>toastEl.classList.remove("show"));
+function apiSuccess(r,data){ return r.status>=200&&r.status<300&&data.ok!==false; }
+function toast(kind,title,msg,ms=10000){
+  toastEl.classList.remove("done","error","warn","show");
+  toastEl.classList.add(kind);
+  document.getElementById("toast-icon").textContent=kind==="done"?"✓":kind==="error"?"✗":"!";
+  document.getElementById("toast-title").textContent=title;
+  document.getElementById("toast-msg").textContent=msg||"";
+  void toastEl.offsetWidth;
+  toastEl.classList.add("show");
+  clearTimeout(toastTimer);
+  if(ms) toastTimer=setTimeout(()=>toastEl.classList.remove("show"),ms);
+}
+
+// ── global status ─────────────────────────────────────────────────────────────
+function setGlobalStatus(n){
+  const pip=document.getElementById("pip"),lbl=document.getElementById("status-label"),fj=document.getElementById("footer-job");
+  if(n>0){pip.className="status-pip busy";lbl.textContent=`${n} running`;fj.textContent=`${n} job${n>1?"s":""} running…`}
+  else{pip.className="status-pip ready";lbl.textContent="idle";fj.textContent="no job running"}
+}
+
+// ── log box ───────────────────────────────────────────────────────────────────
+const logBox=document.getElementById("log-box");
+function appendLines(text){ const ph=logBox.querySelector(".sys"); if(ph&&ph.textContent.includes("awaiting"))ph.remove(); text.split("\n").forEach(line=>{ if(!line.trim())return; const p=document.createElement("p"); p.className=lineClass(line); p.textContent=line; logBox.appendChild(p) }); const all=logBox.querySelectorAll("p"); if(all.length>500)[...all].slice(0,all.length-500).forEach(l=>l.remove()); logBox.scrollTop=logBox.scrollHeight }
+function renderFullLog(text){ logBox.innerHTML=""; if(!text){logBox.innerHTML='<p class="sys">&gt; no log</p>';return} text.split("\n").forEach(line=>{ if(!line.trim())return; const p=document.createElement("p"); p.className=lineClass(line); p.textContent=line; logBox.appendChild(p) }); logBox.scrollTop=logBox.scrollHeight }
+document.getElementById("btn-clear").addEventListener("click",()=>{ logBox.innerHTML='<p class="sys">&gt; cleared</p>' });
+
+// ── custom select ─────────────────────────────────────────────────────────────
+function makeCustomSelect(rootId, opts={}){
+  const root=document.getElementById(rootId);
+  const trigger=root.querySelector('.cs-trigger');
+  const labelEl=trigger.querySelector('.cs-label');
+  const panel=root.querySelector('.cs-panel');
+  let _value="",_items=[],_placeholder=opts.placeholder||"— select —",_emptyText=opts.emptyText||"No options",_disabled=false;
+  const onChange=[],onInfo=[];
+  function close(){ root.classList.remove('open') }
+  function open(){ if(_disabled)return; document.querySelectorAll('.custom-select.open').forEach(el=>{ if(el!==root)el.classList.remove('open') }); root.classList.add('open') }
+  function toggle(){ root.classList.contains('open')?close():open() }
+  trigger.addEventListener('click',e=>{ e.stopPropagation(); toggle() });
+  document.addEventListener('click',e=>{ if(e.target.closest('.info-modal-overlay'))return; if(!root.contains(e.target))close() });
+  function updateLabel(){ const found=_items.find(i=>String(i.value)===String(_value)); if(found){labelEl.textContent=found.label;labelEl.classList.remove('placeholder')}else{labelEl.textContent=_placeholder;labelEl.classList.add('placeholder')} }
+  function render(){
+    if(!_items.length){panel.innerHTML=`<div class="cs-empty">${esc(_emptyText)}</div>`;return}
+    panel.innerHTML=_items.map(it=>`<div class="cs-option${String(it.value)===String(_value)?' selected':''}" data-value="${esc(it.value)}"><span class="cs-option-label">${esc(it.label)}</span><button type="button" class="cs-info" data-value="${esc(it.value)}" title="More info">ⓘ</button></div>`).join('');
+    panel.querySelectorAll('.cs-option').forEach(opt=>{
+      opt.addEventListener('click',e=>{ if(e.target.closest('.cs-info'))return; api.setValue(opt.dataset.value,true); close() });
+      opt.querySelector('.cs-info').addEventListener('click',e=>{ e.stopPropagation(); onInfo.forEach(cb=>cb(opt.dataset.value)) });
+    });
+  }
+  const api={
+    get value(){ return _value },
+    setValue(v,fire=false){ _value=v==null?"":String(v); updateLabel(); render(); if(fire)onChange.forEach(cb=>cb(_value)) },
+    setItems(items,placeholder,emptyText){ _items=Array.isArray(items)?items:[]; if(placeholder!==undefined)_placeholder=placeholder; if(emptyText!==undefined)_emptyText=emptyText; if(!_items.find(i=>String(i.value)===String(_value)))_value=""; updateLabel(); render() },
+    setDisabled(d){ _disabled=!!d; root.classList.toggle('disabled',_disabled); trigger.disabled=_disabled; if(_disabled)close() },
+    setValid(v){ root.classList.toggle('valid',!!v) },
+    setLabelText(text){ labelEl.textContent=text; labelEl.classList.remove('placeholder') },
+    onChange(cb){ onChange.push(cb) },
+    onInfo(cb){ onInfo.push(cb) },
+  };
+  return api;
+}
+
+const modelSel=makeCustomSelect('model-select-wrap',{placeholder:'— select model —',emptyText:'No models added yet'});
+const datasetSel=makeCustomSelect('dataset-select-wrap',{placeholder:'— select model first —',emptyText:'No datasets added yet'});
+modelSel.onChange(onModelSelected);
+modelSel.onInfo(triggerModelModal);
+datasetSel.onChange(v=>{ selectedDatasetId=parseInt(v)||null });
+datasetSel.onInfo(triggerDatasetModal);
+datasetSel.onChange(()=>refreshRequirements());
+document.getElementById("extra-args").addEventListener("input",()=>{
+  clearTimeout(requirementsTimer);
+  requirementsTimer=setTimeout(refreshRequirements,300);
+});
+
+// ── button state ──────────────────────────────────────────────────────────────
+function syncButtons(){
+  const t=document.getElementById("btn-train"),r=document.getElementById("btn-run"),c=document.getElementById("btn-cancel"),p=document.getElementById("btn-pipeline");
+  const isNew=viewingJobId===null,isRunning=viewingJobId!==null&&pollerHandle!==null;
+  const canStart=modelValid&&modelPreflightOk;
+  if(isNew){t.style.display="";r.style.display="";c.style.display="none";t.disabled=!canStart;r.disabled=!canStart;p.disabled=!canStart}
+  else if(isRunning){t.style.display="none";r.style.display="none";c.style.display="";c.disabled=false}
+  else{t.style.display="none";r.style.display="none";c.style.display="none"}
+}
+
+// ── polling ───────────────────────────────────────────────────────────────────
+async function pollJob(){
+  if(viewingJobId===null){stopPoller();return}
+  const id=viewingJobId;
+  try{
+    const [jobRes,logRes,progRes]=await Promise.all([
+      fetch(`${BACKEND}/api/jobs/${id}`).then(r=>r.json()),
+      fetch(`${BACKEND}/api/jobs/${id}/log?offset=${logOffset}`).then(r=>r.json()),
+      fetch(`${BACKEND}/api/jobs/${id}/progress`).then(r=>r.json()),
+    ]);
+    if(logRes.log){appendLines(logRes.log);logOffset=logRes.size}
+    if(progRes.running&&progRes.percent>0){
+      document.getElementById("progress-wrap").classList.add("visible");
+      document.getElementById("progress-pct").textContent=`${Math.round(progRes.percent)}%`;
+      document.getElementById("progress-fill").style.width=`${progRes.percent}%`;
+      document.getElementById("progress-detail").textContent=progRes.detail||"";
+    }
+    if(jobRes.duration_ms) document.getElementById("metric-duration").textContent=fmtMs(jobRes.duration_ms);
+    if(jobRes.status!=="running"){
+      stopPoller();
+      document.getElementById("progress-wrap").classList.remove("visible");
+      const statusEl=document.getElementById("metric-status");
+      statusEl.textContent=jobRes.status;
+      statusEl.style.color=jobRes.status==="done"?"var(--success)":jobRes.status==="cancelled"?"var(--text-dim)":"var(--error)";
+      document.getElementById("metric-duration").textContent=fmtMs(jobRes.duration_ms);
+      document.getElementById("metrics-strip").classList.add("show");
+      if(jobRes.fail_reason&&jobRes.status!=="done"){document.getElementById("metric-fail").textContent=jobRes.fail_reason;document.getElementById("metric-fail-wrap").style.display=""}
+      document.getElementById("readonly-banner").classList.add("show");
+      if(jobRes.status==="done") tryLoadForecast(id);
+      toast(jobRes.status==="done"?"done":jobRes.status==="cancelled"?"warn":"error",
+        jobRes.status==="done"?"Job complete":jobRes.status==="cancelled"?"Job cancelled":"Job failed",
+        `Duration: ${fmtMs(jobRes.duration_ms)}${jobRes.fail_reason?" — "+jobRes.fail_reason:""}`);
+      syncButtons(); loadJobs();
+    }
+  }catch(_){}
+}
+function startPoller(jobId){ stopPoller(); viewingJobId=jobId; logOffset=0; pollerHandle=setInterval(pollJob,2000); pollJob(); syncButtons() }
+function stopPoller(){ if(pollerHandle){clearInterval(pollerHandle);pollerHandle=null} syncButtons() }
+
+// ── list view ─────────────────────────────────────────────────────────────────
+const JOBS_PAGE_SIZE=200;
+let jobsPage=1;
+function jobsGoPage(delta){ jobsPage=Math.max(1,jobsPage+delta); loadJobs(); }
+function updateJobsPager(total,page,pageSize,shown){
+  const pager=document.getElementById("jobs-pager"),pagerTop=document.getElementById("jobs-pager-top");
+  const totalPages=Math.max(1,Math.ceil(total/pageSize));
+  if(total<=pageSize){pager.hidden=true;pagerTop.hidden=true;document.getElementById("jobs-count").textContent=total?`${total} job${total!==1?"s":""}`:"0 jobs";return}
+  pager.hidden=false;pagerTop.hidden=false;
+  const from=total?(page-1)*pageSize+1:0,to=(page-1)*pageSize+shown;
+  document.getElementById("jobs-count").textContent=`Showing ${from}–${to} of ${total}`;
+  document.getElementById("jobs-pager-info").textContent=`Page ${page} of ${totalPages}`;
+  document.getElementById("jobs-pager-info-top").textContent=`${page}/${totalPages}`;
+  const atStart=page<=1,atEnd=page>=totalPages;
+  ["jobs-prev","jobs-prev-top"].forEach(id=>{ document.getElementById(id).disabled=atStart });
+  ["jobs-next","jobs-next-top"].forEach(id=>{ document.getElementById(id).disabled=atEnd });
+}
+async function loadJobs(){
+  try{
+    const q=document.getElementById("search-input").value.trim();
+    const params=new URLSearchParams({page:String(jobsPage),limit:String(JOBS_PAGE_SIZE)});
+    if(q) params.set("search",q);
+    const data=await fetch(`${BACKEND}/api/jobs?${params}`).then(r=>r.json());
+    const jobs=data.jobs||[];
+    const total=data.total??jobs.length,page=data.page??jobsPage,pageSize=data.pageSize??JOBS_PAGE_SIZE;
+    jobsPage=page;
+    const tbody=document.getElementById("jobs-tbody");
+    if(!jobs.length){
+      tbody.innerHTML=`<tr><td colspan="8"><div class="empty-state">${q?"No matching jobs.":"No jobs yet."}</div></td></tr>`;
+      updateJobsPager(total,page,pageSize,0);
+      document.getElementById("running-pill").innerHTML="";
+      setGlobalStatus(0); return;
+    }
+    const running=jobs.filter(j=>j.status==="running").length;
+    setGlobalStatus(running);
+    updateJobsPager(total,page,pageSize,jobs.length);
+    document.getElementById("running-pill").innerHTML=running>0?`<span class="running-pill"><span class="running-pip"></span>${running} running</span>`:"";
+    tbody.innerHTML=jobs.map(j=>`<tr onclick="showView('job',${j.id})">
+      <td>${j.id}</td><td class="model-cell">${esc(j.model_name)}</td><td>${esc(j.dataset||"—")}</td>
+      <td><span class="type-badge ${j.type}">${j.type}</span></td>
+      <td><span class="status-badge ${j.status}">${j.status}</span></td>
+      <td>${fmtMs(j.duration_ms)}</td><td>${fmtDate(j.started_at)}</td>
+      <td><span class="fail-reason">${j.fail_reason?esc(j.fail_reason):"—"}</span></td>
+    </tr>`).join("");
+  }catch(_){}
+}
+document.getElementById("search-input").addEventListener("input",()=>{ jobsPage=1; clearTimeout(window._st); window._st=setTimeout(loadJobs,300) });
+
+// ══ MODELS VIEW with inline version panel ══════════════════════════════════════
+async function loadModels(){
+  const models=await fetch(`${BACKEND}/api/models`).then(r=>r.json());
+  modelsCache=models;
+  const grid=document.getElementById("models-grid");
+  if(!models.length){grid.innerHTML='<div class="empty-state">No models added yet.</div>';return}
+  grid.innerHTML=models.map(m=>`
+    <div class="model-card" id="mcard-${m.id}">
+      <div class="model-card-header">
+        <div class="model-card-icon">${m.name.charAt(0).toUpperCase()}</div>
+        <div class="model-card-info">
+          <div class="model-card-name">${esc(m.name)}</div>
+          <div class="model-card-sub">${esc(m.path)}</div>
+        </div>
+        <div class="model-card-actions">
+          <button class="btn-info-sm" onclick="triggerModelModal(${m.id})">ⓘ Info</button>
+          <button class="btn-versions-sm" onclick="toggleModelVersions(${m.id})">☁ Versions</button>
+          <button class="btn-del-sm" onclick="deleteModel(${m.id})" title="Delete">✕</button>
+        </div>
+      </div>
+      <div class="model-versions-panel" id="mvp-${m.id}" style="display:none">
+        <div class="mvp-head">
+          <span class="mvp-title">Published Versions</span>
+          <div class="mvp-hero" id="mvp-hero-${m.id}"></div>
+        </div>
+        <div class="mvp-body" id="mvp-body-${m.id}">
+          <div class="mvp-loading">Loading…</div>
+        </div>
+      </div>
+    </div>
+  `).join("");
+  // async load config chips
+  models.forEach(async m=>{
+    try{
+      const d=await fetch(`${BACKEND}/api/validate?modelPath=${encodeURIComponent(m.path)}`).then(r=>r.json());
+      if(d.valid&&d.config){
+        const card=document.getElementById(`mcard-${m.id}`);
+        if(card){
+          const existing=card.querySelector('.model-card-body');
+          if(existing) existing.remove();
+          const body=document.createElement('div');
+          body.className='model-card-body';
+          const chips=[
+            d.config.model_type?`<div class="meta-chip">type <span>${esc(d.config.model_type)}</span></div>`:'',
+            d.config.train_script?`<div class="meta-chip">train <span>${esc(d.config.train_script)}</span></div>`:'',
+            d.config.run_script?`<div class="meta-chip">run <span>${esc(d.config.run_script)}</span></div>`:'',
+          ].filter(Boolean).join('');
+          if(chips){body.innerHTML=chips;card.querySelector('.model-versions-panel').before(body)}
+        }
+      }
+    }catch(_){}
+  });
+}
+
+const openVersionPanels=new Set();
+async function toggleModelVersions(modelId){
+  const panel=document.getElementById(`mvp-${modelId}`);
+  if(!panel) return;
+  const isOpen=openVersionPanels.has(modelId);
+  if(isOpen){
+    panel.style.display='none';
+    openVersionPanels.delete(modelId);
+    return;
+  }
+  panel.style.display='block';
+  openVersionPanels.add(modelId);
+  await refreshModelVersionPanel(modelId);
+}
+
+async function refreshModelVersionPanel(modelId){
+  const body=document.getElementById(`mvp-body-${modelId}`);
+  const heroEl=document.getElementById(`mvp-hero-${modelId}`);
+  if(!body) return;
+  body.innerHTML='<div class="mvp-loading">Loading published versions…</div>';
+  try{
+    const data=await fetch(`${BACKEND}/api/models/${modelId}/versions`).then(r=>r.json());
+    const versions=[...(data.versions||[])].reverse(); // newest first
+    if(heroEl){
+      if(data.latest){
+        const vlatestCount=(data.vlatest||[]).length;
+        heroEl.innerHTML=`<span class="mvp-latest-tag">${esc(data.latest)}</span><span class="mvp-file-count">· ${vlatestCount} file${vlatestCount!==1?'s':''}</span>`;
+      } else {
+        heroEl.innerHTML='<span style="font-family:\'DM Mono\',monospace;font-size:10px;color:var(--text-dim)">no versions yet</span>';
+      }
+    }
+    if(!versions.length){body.innerHTML='<div class="mvp-empty">No published versions yet. Go to Publish to create one.</div>';return}
+    body.innerHTML=versions.map(v=>{
+      const isLatest=v.tag===data.latest;
+      const accStr=v.accuracy!=null?v.accuracy.toFixed(1)+'%':null;
+      const filesHtml=(v.files||[]).map(f=>`<div class="mvp-file-item"><span>${fileIcon(f.name)}${esc(f.name)}</span><a href="${esc(f.url)}" target="_blank" rel="noopener">↓</a></div>`).join('');
+      return `<div class="mvp-version-row ${isLatest?'is-latest':''}" id="mvp-row-${modelId}-${esc(v.tag)}">
+        <div class="mvp-ver-header" onclick="toggleMvpFiles(${modelId},'${escAttr(v.tag)}')">
+          <span class="mvp-ver-tag">${esc(v.tag)}</span>
+          ${isLatest?'<span class="mvp-latest-badge">latest</span>':''}
+          <div class="mvp-ver-meta">
+            ${accStr?`<div class="mvp-ver-meta-item">acc <span>${esc(accStr)}</span></div>`:''}
+            ${v.jobId?`<div class="mvp-ver-meta-item">job <span>#${esc(String(v.jobId))}</span></div>`:''}
+            <div class="mvp-ver-meta-item">${esc(new Date(v.publishedAt).toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'}))}</div>
+          </div>
+            <div class="mvp-ver-actions" onclick="event.stopPropagation()">
+            ${v.jobId ? `<button class="mvp-dl-btn" onclick="showVersionForecast(${modelId},'${escAttr(v.tag)}',${v.jobId})" title="View forecast image">View Forecast</button>` : ''}
+            <a class="mvp-dl-btn" href="${BACKEND}/api/models/${modelId}/versions/${encodeURIComponent(v.tag)}/zip" download>↓ ZIP</a>
+            <button class="mvp-del-btn" ${isLatest?'disabled title="Cannot delete current latest"':''} onclick="deleteMvpVersion(${modelId},'${escAttr(v.tag)}')">✕</button>
+          </div>
+        </div>
+        ${v.notes?`<div class="mvp-notes">${esc(v.notes)}</div>`:''}
+        <div class="mvp-ver-files" id="mvpfiles-${modelId}-${esc(v.tag)}" style="display:none">
+          ${filesHtml||'<div class="mvp-empty" style="padding:8px 0">No files</div>'}
+        </div>
+      </div>`;
+    }).join('');
+  }catch(e){
+    body.innerHTML=`<div class="mvp-empty">Could not load versions: ${esc(e.message)}</div>`;
+  }
+}
+
+function toggleMvpFiles(modelId, tag){
+  const el=document.getElementById(`mvpfiles-${modelId}-${tag}`);
+  if(!el) return;
+  el.style.display=el.style.display==='none'?'flex':'none';
+  el.style.flexDirection='column';
+}
+
+async function deleteMvpVersion(modelId, tag){
+  if(!confirm(`Delete version "${tag}"? This cannot be undone.`)) return;
+  const r=await fetch(`${BACKEND}/api/models/${modelId}/versions/${encodeURIComponent(tag)}`,{method:'DELETE'});
+  const d=await r.json();
+  if(!r.ok){toast('error','Delete failed',d.error);return}
+  toast('done',`Deleted ${tag}`,'');
+  refreshModelVersionPanel(modelId);
+  if(pubModelId===modelId) loadPublishView();
+}
+
+async function addModel(){
+  const name  = document.getElementById("model-add-name").value.trim();
+  const mpath = document.getElementById("model-add-path").value.trim();
+  const uploadFiles = document.getElementById("model-pkl-picker").files;
+  const hasUpload   = uploadFiles && uploadFiles.length;
+
+  // ── Upload flow (⬆ Upload button was used) ───────────────────────────────
+  if (hasUpload) {
+    if (!name) { toast("error","Missing fields","Enter a name before uploading."); return; }
+    const status = document.getElementById("model-upload-status");
+    status.style.display = "block";
+    status.textContent   = `Uploading ${uploadFiles.length} file(s)...`;
+    const fd = new FormData();
+    fd.append("name", name);
+    for (const f of uploadFiles) fd.append("files", f, f.webkitRelativePath || f.name);
+    const r = await fetch(`${BACKEND}/api/models/upload`, { method:"POST", body:fd });
+    const d = await r.json();
+    status.style.display = "none";
+    if (!r.ok) { toast("error","Could not add model", d.error); return; }
+    document.getElementById("model-add-name").value = "";
+    document.getElementById("model-add-path").value = "";
+    document.getElementById("model-pkl-picker").value = "";
+    toast("done","Model added", d.name); loadModels(); populateModelDropdown();
+    return;
+  }
+
+  // ── Path registration (normal flow) ──────────────────────────────────────
+  if (!name || !mpath) { toast("error","Missing fields","Enter both a name and a container path."); return; }
+  const r = await fetch(`${BACKEND}/api/models`, { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({name, path:mpath}) });
+  const d = await r.json();
+  if (!r.ok) { toast("error","Could not add model", d.error); return; }
+  document.getElementById("model-add-name").value = "";
+  document.getElementById("model-add-path").value = "";
+  toast("done","Model added", name); loadModels(); populateModelDropdown();
+}
+async function deleteModel(id){
+  await fetch(`${BACKEND}/api/models/${id}`,{method:"DELETE"});
+  loadModels(); populateModelDropdown();
+}
+
+// ── datasets view ─────────────────────────────────────────────────────────────
+async function loadDatasets(){
+  const datasets=await fetch(`${BACKEND}/api/datasets`).then(r=>r.json());
+  datasetsCache=datasets;
+  const grid=document.getElementById("datasets-grid");
+  if(!datasets.length){grid.innerHTML='<div class="empty-state">No datasets added yet.</div>';return}
+  grid.innerHTML=datasets.map(d=>`
+    <div class="dataset-card">
+      <div class="dataset-card-header">
+        <div class="dataset-card-icon">${d.name.charAt(0).toUpperCase()}</div>
+        <div class="dataset-card-info">
+          <div class="dataset-card-name">${esc(d.name)}</div>
+          <div class="dataset-card-sub">${d.path?esc(d.path):'GluonTS built-in'}</div>
+        </div>
+        <div class="model-card-actions">
+          <button class="btn-info-sm" onclick="triggerDatasetModal(${d.id})">ⓘ Info</button>
+          <button class="btn-del-sm" onclick="deleteDataset(${d.id})" title="Delete">✕</button>
+        </div>
+      </div>
+    </div>
+  `).join("");
+}
+async function addDataset(){
+  const name=document.getElementById("dataset-add-name").value.trim();
+  const dpath=document.getElementById("dataset-add-path").value.trim();
+  if(!name){toast("error","Missing name","Enter a dataset name.");return}
+  const r=await fetch(`${BACKEND}/api/datasets`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name,path:dpath})});
+  const d=await r.json();
+  if(!r.ok){toast("error","Could not add dataset",d.error);return}
+  document.getElementById("dataset-add-name").value="";document.getElementById("dataset-add-path").value="";
+  toast("done","Dataset added",name); loadDatasets();
+}
+async function deleteDataset(id){ await fetch(`${BACKEND}/api/datasets/${id}`,{method:"DELETE"}); loadDatasets(); }
+
+// ── model dropdown ────────────────────────────────────────────────────────────
+async function populateModelDropdown(){
+  const models=await fetch(`${BACKEND}/api/models`).then(r=>r.json());
+  modelsCache=models;
+  modelSel.setItems(models.map(m=>({value:m.id,label:m.name})),"— select model —");
+}
+
+function resetRequirements(){
+  modelPreflightOk=true;
+  const panel=document.getElementById("requirements-panel");
+  panel.className="requirements-panel";
+  panel.innerHTML="";
+}
+
+function formatReqList(items,limit=12){
+  if(!items||!items.length)return "—";
+  const shown=items.slice(0,limit).map(esc).join(", ");
+  return items.length>limit?`${shown}, +${items.length-limit} more`:shown;
+}
+
+function renderRequirements(data){
+  const panel=document.getElementById("requirements-panel");
+  if(!data||!data.valid){modelPreflightOk=false;panel.className="requirements-panel err show";panel.innerHTML=`<div class="req-title">Requirements</div><div class="req-line">${esc(data?.error||"Could not inspect model")}</div>`;syncButtons();return}
+  const pre=data.preflight||{ok:true,errors:[]};
+  modelPreflightOk=!!pre.ok;
+  const req=data.requirements||{};
+  const ds=data.dataset||{};
+  const lines=[];
+  if(req.artifact_type==="pkl"){
+    lines.push(`<div class="req-line">model: <span>${esc(req.model_class||"pkl/joblib")}</span></div>`);
+    lines.push(`<div class="req-line">features required: <span>${esc(String(req.feature_count||0))}</span>${req.feature_source?` from ${esc(req.feature_source)}`:""}</div>`);
+    if(req.sidecar_feature_files&&req.sidecar_feature_files.length){
+      lines.push(`<div class="req-line">feature files: <span>${formatReqList(req.sidecar_feature_files.map(f=>f.name))}</span></div>`);
+    }else{
+      lines.push(`<div class="req-line">feature files: <span>none detected</span></div>`);
+    }
+    if(ds.path){
+      lines.push(`<div class="req-line">dataset columns matched: <span>${esc(String(ds.present_feature_count||0))}/${esc(String(req.feature_count||0))}</span></div>`);
+      if(ds.missing_feature_columns&&ds.missing_feature_columns.length){
+        lines.push(`<div class="req-line">missing columns: <span>${formatReqList(ds.missing_feature_columns,18)}</span></div>`);
+      }
+    }
+  }else{
+    lines.push(`<div class="req-line">model type: <span>${esc(req.model_type||data.config?.model_type||"custom")}</span></div>`);
+    lines.push(`<div class="req-line">required files: <span>${formatReqList(req.required_files||[])}</span></div>`);
+    if(req.sidecar_files&&req.sidecar_files.length)lines.push(`<div class="req-line">detected sidecars: <span>${formatReqList(req.sidecar_files.map(f=>f.name))}</span></div>`);
+    if(req.missing_files&&req.missing_files.length)lines.push(`<div class="req-line">missing files: <span>${formatReqList(req.missing_files)}</span></div>`);
+  }
+  if(pre.errors&&pre.errors.length)lines.push(`<div class="req-line">blocking: <span>${esc(pre.errors.join(" | "))}</span></div>`);
+  if(pre.suggested_args&&pre.suggested_args.length)lines.push(`<div class="req-line">try args: <span>${esc(pre.suggested_args.join(" "))}</span></div>`);
+  panel.className=`requirements-panel ${pre.ok?"ok":"err"} show`;
+  panel.innerHTML=`<div class="req-title">${pre.ok?"Requirements OK":"Requirements Blocked"}</div>${lines.join("")}`;
+  syncButtons();
+}
+
+async function refreshRequirements(){
+  if(!selectedModelId||viewingJobId!==null){resetRequirements();syncButtons();return}
+  const requestModelId=selectedModelId;
+  const qs=new URLSearchParams({modelId:String(selectedModelId),extraArgs:document.getElementById("extra-args").value.trim()});
+  if(selectedDatasetId)qs.set("datasetId",String(selectedDatasetId));
+  try{
+    const data=await fetch(`${BACKEND}/api/model-requirements?${qs.toString()}`).then(r=>r.json());
+    if(requestModelId!==selectedModelId)return;
+    renderRequirements(data);
+  }catch(e){
+    renderRequirements({valid:false,error:e.message});
+  }
+}
+
+async function onModelSelected(v){
+  const id=parseInt(v);
+  selectedModelId=id||null; modelValid=false; modelPreflightOk=true; selectedDatasetId=null;
+  document.getElementById("model-info").classList.remove("show");
+  document.getElementById("model-hint").className="path-hint";
+  resetRequirements();
+  modelSel.setValid(false);
+  datasetSel.setItems([],"— select model first —");
+  datasetSel.setDisabled(true);
+  syncButtons();
+  if(!id) return;
+  const m=modelsCache.find(x=>x.id===id);
+  if(m){
+    try{
+      const d=await fetch(`${BACKEND}/api/validate?modelPath=${encodeURIComponent(m.path)}`).then(r=>r.json());
+      const hint=document.getElementById("model-hint");
+      if(d.valid){
+        modelValid=true;hint.className="path-hint ok show";hint.textContent=`Loaded: ${d.config.name}`;
+        document.getElementById("model-name").textContent=d.config.name;
+        document.getElementById("info-train").textContent=d.config.train_script||"—";
+        document.getElementById("info-run").textContent=d.config.run_script||"—";
+        document.getElementById("info-dparam").textContent=d.config.dataset_param||"—";
+        document.getElementById("info-estimators").textContent=(d.config.available_estimators||[]).join(", ")||"—";
+        document.getElementById("model-info").classList.add("show");
+        modelSel.setValid(true);
+        renderRequirements(d);
+      } else {
+        hint.className="path-hint err show";hint.textContent=d.error||"Invalid model";
+      }
+    }catch{ document.getElementById("model-hint").className="path-hint err show";document.getElementById("model-hint").textContent="Could not reach backend" }
+  }
+  const datasets=await fetch(`${BACKEND}/api/datasets`).then(r=>r.json());
+  datasetsCache=datasets;
+  if(datasets.length){datasetSel.setItems(datasets.map(d=>({value:d.id,label:d.name})),"— select dataset —");datasetSel.setDisabled(false)}
+  else{datasetSel.setItems([],"— no datasets —");datasetSel.setDisabled(true)}
+  refreshRequirements();
+  syncButtons();
+}
+
+// ── info modals ───────────────────────────────────────────────────────────────
+function openInfoModal(which){ const overlay=document.getElementById(`${which}-modal-overlay`),modal=document.getElementById(`${which}-modal`); overlay.classList.add('active'); requestAnimationFrame(()=>modal.classList.add('show')) }
+function closeInfoModal(which){ const overlay=document.getElementById(`${which}-modal-overlay`),modal=document.getElementById(`${which}-modal`); modal.classList.remove('show'); setTimeout(()=>overlay.classList.remove('active'),200) }
+document.getElementById('model-modal-overlay').addEventListener('click',e=>{ if(e.target===e.currentTarget)closeInfoModal('model') });
+document.getElementById('dataset-modal-overlay').addEventListener('click',e=>{ if(e.target===e.currentTarget)closeInfoModal('dataset') });
+document.getElementById('publish-modal-overlay').addEventListener('click',e=>{ if(e.target===e.currentTarget)closeInfoModal('publish') });
+document.getElementById('forecast-modal-overlay').addEventListener('click',e=>{ if(e.target===e.currentTarget)closeInfoModal('forecast') });
+document.addEventListener('keydown',e=>{ if(e.key==='Escape'){closeInfoModal('model');closeInfoModal('dataset');closeInfoModal('publish');closeInfoModal('forecast')} });
+
+async function triggerModelModal(id){
+  const m=modelsCache.find(x=>String(x.id)===String(id));
+  if(!m) return;
+  let cfg=null,reqData=null;
+  try{ const d=await fetch(`${BACKEND}/api/validate?modelPath=${encodeURIComponent(m.path)}`).then(r=>r.json()); if(d.valid){cfg=d.config;reqData=d} }catch(_){}
+  let files=[];
+  try{ const r=await fetch(`${BACKEND}/api/model-files?modelPath=${encodeURIComponent(m.path)}`).then(r=>r.json()); files=r.files||[]; }catch(_){}
+  let readme=null;
+  try{ const r=await fetch(`${BACKEND}/api/model-readme?modelPath=${encodeURIComponent(m.path)}`); if(r.ok){const d=await r.json();readme=d.readme||null} }catch(_){}
+  const hfCfg=cfg?._hf||{};
+  const modelType=cfg?.model_type||hfCfg.model_type||'—';
+  const req=reqData?.requirements||{};
+  const reqBlock=req.artifact_type?`
+    <div class="im-divider"></div><div class="im-section-title">Requirements</div>
+    <div class="im-grid">
+      <div class="im-row"><div class="im-label">Artifact</div><div class="im-value">${esc(req.artifact_type||'—')}</div></div>
+      ${req.feature_count!=null?`<div class="im-row"><div class="im-label">Features</div><div class="im-value">${esc(req.feature_count)}${req.feature_source?` · ${esc(req.feature_source)}`:''}</div></div>`:''}
+      ${req.required_files?`<div class="im-row"><div class="im-label">Required files</div><div class="im-value">${esc((req.required_files||[]).join(', ')||'—')}</div></div>`:''}
+      ${(req.missing_files&&req.missing_files.length)?`<div class="im-row"><div class="im-label">Missing files</div><div class="im-value" style="color:var(--error)">${esc(req.missing_files.join(', '))}</div></div>`:''}
+      ${(req.sidecar_feature_files&&req.sidecar_feature_files.length)?`<div class="im-row"><div class="im-label">Feature files</div><div class="im-value">${esc(req.sidecar_feature_files.map(f=>f.name).join(', '))}</div></div>`:''}
+    </div>`:'';
+  const archFields=[
+    hfCfg.architectures?['Architecture',hfCfg.architectures[0]]:null,
+    hfCfg.num_hidden_layers?['Layers',hfCfg.num_hidden_layers]:null,
+    hfCfg.hidden_size?['Hidden size',hfCfg.hidden_size]:null,
+    hfCfg.num_attention_heads?['Attention heads',hfCfg.num_attention_heads]:null,
+    hfCfg.torch_dtype?['Dtype',hfCfg.torch_dtype]:null,
+  ].filter(Boolean);
+  document.getElementById('model-modal-body').innerHTML=`
+    <div class="im-badge-row"><span class="im-badge model-type">${esc(modelType)}</span></div>
+    <div class="im-row"><div class="im-label">Name</div><div class="im-value accent">${esc(cfg?.name||m.name)}</div></div>
+    <div class="im-row"><div class="im-label">Folder</div><div class="im-value muted" style="font-size:10px">${esc(m.path)}</div></div>
+    ${archFields.length?`<div class="im-divider"></div><div class="im-section-title">Architecture</div><div class="im-grid">${archFields.map(([k,v])=>`<div class="im-row"><div class="im-label">${esc(k)}</div><div class="im-value">${esc(v)}</div></div>`).join('')}</div>`:''} 
+    ${reqBlock}
+    <div class="im-divider"></div>
+    <div class="im-section-title">Scripts</div>
+    <div class="im-grid">
+      <div class="im-row"><div class="im-label">Train script</div><div class="im-value">${esc(cfg?.train_script||'—')}</div></div>
+      <div class="im-row"><div class="im-label">Run script</div><div class="im-value">${esc(cfg?.run_script||'—')}</div></div>
+      <div class="im-row"><div class="im-label">Dataset param</div><div class="im-value">${esc(cfg?.dataset_param||'—')}</div></div>
+      <div class="im-row"><div class="im-label">Model type</div><div class="im-value">${esc(modelType)}</div></div>
+    </div>
+    ${readme?`<div class="im-divider"></div><div class="im-section-title">README</div><div class="im-readme">${esc(readme.slice(0,2000))}${readme.length>2000?'\n\n[truncated…]':''}</div>`:''}
+    <div class="im-divider"></div>
+    <div class="im-section-title">Files in folder</div>
+    <div class="im-filelist">${files.length?files.map(f=>`<div class="im-file"><span class="im-file-icon">${fileIcon(f)}</span>${esc(f)}</div>`).join(''):'<div class="im-empty">No files found</div>'}</div>
+  `;
+  openInfoModal('model');
+}
+
+async function triggerDatasetModal(id){
+  const ds=datasetsCache.find(x=>String(x.id)===String(id));
+  if(!ds) return;
+  const isGluon=!ds.path;
+  let files=[];
+  if(ds.path){ try{ const r=await fetch(`${BACKEND}/api/dataset-files?path=${encodeURIComponent(ds.path)}`).then(r=>r.json()); files=r.files||[]; }catch(_){} }
+  let preview=null,previewError=null;
+  try{
+    const r=await fetch(`${BACKEND}/api/dataset-preview?datasetId=${id}&limit=20`);
+    if(r.ok) preview=await r.json();
+    else{ let body=null; try{body=await r.json()}catch(_){} previewError=body?.error||`HTTP ${r.status}`; }
+  }catch(e){ previewError=e.message }
+  let previewBlock='';
+  if(preview&&Array.isArray(preview.rows)&&preview.rows.length){
+    const cols=preview.columns&&preview.columns.length?preview.columns:Object.keys(preview.rows[0]);
+    const totalNote=preview.total&&preview.total>preview.rows.length?`Showing ${preview.rows.length} of ${preview.total}`:`Showing ${preview.rows.length}`;
+    previewBlock=`<div class="im-divider"></div><div class="im-section-title">Data preview</div>
+      <div class="im-table-wrap"><table class="im-table"><thead><tr>${cols.map(c=>`<th>${esc(c)}</th>`).join('')}</tr></thead>
+      <tbody>${preview.rows.map(row=>`<tr>${cols.map(c=>{ const v=row[c]; const display=(v===null||v===undefined)?'—':(typeof v==='object'?JSON.stringify(v):String(v)); const t=display.length>80?display.slice(0,80)+'…':display; return `<td title="${esc(display)}">${esc(t)}</td>`; }).join('')}</tr>`).join('')}</tbody></table></div>
+      <div class="im-table-meta">${esc(totalNote)}${preview.note?' · '+esc(preview.note):''}</div>`;
+  } else {
+    previewBlock=`<div class="im-divider"></div><div class="im-section-title">Data preview</div><div class="im-empty" style="padding:14px 0">No preview — ${esc(previewError||'no rows')}</div>`;
+  }
+  document.getElementById('dataset-modal-body').innerHTML=`
+    <div class="im-badge-row"><span class="im-badge ${isGluon?'gluon':'custom'}">${isGluon?'GluonTS built-in':'Custom path'}</span></div>
+    <div class="im-row"><div class="im-label">Name</div><div class="im-value accent">${esc(ds.name)}</div></div>
+    ${ds.path?`<div class="im-row"><div class="im-label">Path</div><div class="im-value muted" style="font-size:10px">${esc(ds.path)}</div></div>`:''}
+    ${previewBlock}
+    <div class="im-divider"></div>
+    ${isGluon?`<div class="im-row"><div class="im-value muted" style="font-size:10px;line-height:1.6">Loaded automatically by GluonTS at runtime.</div></div>`
+    :`<div class="im-section-title">Files</div><div class="im-filelist">${files.length?files.map(f=>`<div class="im-file"><span class="im-file-icon">${fileIcon(f)}</span>${esc(f)}</div>`).join(''):'<div class="im-empty">No files found</div>'}</div>`}
+  `;
+  openInfoModal('dataset');
+}
+
+// ── forecast ──────────────────────────────────────────────────────────────────
+function tryLoadForecast(jobId){ const panel=document.getElementById('forecast-panel'),img=document.getElementById('forecast-img'); if(!jobId){panel.classList.remove('show');return} const url=`${BACKEND}/api/jobs/${jobId}/forecast.png?t=${Date.now()}`; img.onload=()=>panel.classList.add('show'); img.onerror=()=>{panel.classList.remove('show');img.removeAttribute('src')}; img.src=url }
+function clearForecast(){ const panel=document.getElementById('forecast-panel'),img=document.getElementById('forecast-img'); panel.classList.remove('show'); img.removeAttribute('src') }
+
+// ── view switching ────────────────────────────────────────────────────────────
+const VIEW_TITLES={list:'Job History',job:'Launcher',models:'Models',datasets:'Datasets',schedules:'Schedules',pipeline:'Accuracy Records',publish:'Publish'};
+const NAV_IDS={list:'nav-list',job:'nav-list',models:'nav-models',datasets:'nav-datasets',schedules:'nav-schedules',pipeline:'nav-pipeline',publish:'nav-publish'};
+
+function showView(which,jobId=null){
+  ['list','job','models','datasets','schedules','pipeline','publish'].forEach(v=>{
+    document.getElementById(`view-${v}`).classList.toggle('active',v===which);
+  });
+  Object.values(NAV_IDS).forEach(id=>{ const el=document.getElementById(id); if(el)el.classList.remove('active') });
+  const activeNav=document.getElementById(NAV_IDS[which]);
+  if(activeNav) activeNav.classList.add('active');
+  document.getElementById('main-title').textContent=VIEW_TITLES[which]||(jobId!==null?`Job #${jobId}`:'New Job');
+  clearInterval(listRefreshHandle); listRefreshHandle=null;
+  if(which==='list'){ stopPoller(); viewingJobId=null; loadJobs(); history.pushState({},"",location.pathname); listRefreshHandle=setInterval(loadJobs,3000); }
+  else if(which==='models'){ loadModels(); history.pushState({},"","?models"); }
+  else if(which==='datasets'){ loadDatasets(); history.pushState({},"","?datasets"); }
+  else if(which==='schedules'){ loadSchedules(); populateScheduleDropdowns(); history.pushState({},"","?schedules"); }
+  else if(which==='pipeline'){ loadPipelineHistory(); history.pushState({},"","?records"); }
+  else if(which==='publish'){ populatePubModelDropdown(); if(pubModelId) loadPublishView(); history.pushState({},"","?publish"); }
+  else if(which==='job'){
+    if(jobId!==null){
+      viewingJobId=jobId;
+      document.getElementById('main-title').textContent=`Job #${jobId}`;
+      document.getElementById('job-view-title').textContent=`Job #${jobId}`;
+      document.getElementById('job-view-id').textContent=`#${jobId}`;
+      setReadonly(true); loadJobDetail(jobId);
+      history.pushState({},"",`?job=${jobId}`);
+    } else { resetNewJob(); history.pushState({},"","?new"); }
+  }
+}
+
+function setReadonly(on){ modelSel.setDisabled(on); datasetSel.setDisabled(on); document.getElementById("extra-args")[on?"setAttribute":"removeAttribute"]("readonly","") }
+function resetNewJob(){
+  stopPoller(); viewingJobId=null; modelValid=false; modelPreflightOk=true; selectedModelId=null; selectedDatasetId=null;
+  document.getElementById('job-view-title').textContent='New Job';
+  document.getElementById('job-view-id').textContent='';
+  document.getElementById('main-title').textContent='New Job';
+  document.getElementById('readonly-banner').classList.remove('show');
+  modelSel.setValid(false); modelSel.setValue(''); modelSel.setDisabled(false);
+  datasetSel.setItems([],'— select model first —'); datasetSel.setDisabled(true);
+  document.getElementById('extra-args').value='';
+  document.getElementById('model-name').textContent='—';
+  document.getElementById('model-hint').className='path-hint';
+  document.getElementById('model-info').classList.remove('show');
+  resetRequirements();
+  document.getElementById('metrics-strip').classList.remove('show');
+  document.getElementById('progress-wrap').classList.remove('visible');
+  document.getElementById('metric-fail-wrap').style.display='none';
+  logBox.innerHTML='<p class="sys">&gt; awaiting job…</p>';
+  clearForecast(); logOffset=0; setReadonly(false); syncButtons();
+  populateModelDropdown();
+}
+async function loadJobDetail(jobId){
+  try{
+    const [job,logRes]=await Promise.all([
+      fetch(`${BACKEND}/api/jobs/${jobId}`).then(r=>r.json()),
+      fetch(`${BACKEND}/api/jobs/${jobId}/log`).then(r=>r.json()),
+    ]);
+    modelSel.setItems([],job.model_name||"—"); modelSel.setLabelText(job.model_name||"—");
+    datasetSel.setItems([],job.dataset||"—"); datasetSel.setLabelText(job.dataset||"—");
+    document.getElementById('extra-args').value=job.extra_args||'';
+    document.getElementById('model-name').textContent=job.model_name||'—';
+    if(job.train_script||job.run_script){
+      document.getElementById('info-train').textContent=job.train_script||'—';
+      document.getElementById('info-run').textContent=job.run_script||'—';
+      document.getElementById('info-dparam').textContent=job.dataset_param||'—';
+      document.getElementById('info-estimators').textContent=job.model_name||'—';
+      document.getElementById('model-info').classList.add('show');
+    }
+    const statusEl=document.getElementById('metric-status');
+    statusEl.textContent=job.status;
+    statusEl.style.color=job.status==="done"?"var(--success)":job.status==="running"?"var(--warn)":"var(--error)";
+    document.getElementById('metric-duration').textContent=fmtMs(job.duration_ms);
+    if(job.fail_reason){document.getElementById('metric-fail').textContent=job.fail_reason;document.getElementById('metric-fail-wrap').style.display=''}
+    else{document.getElementById('metric-fail-wrap').style.display='none'}
+    document.getElementById('metrics-strip').classList.add('show');
+    logOffset=logRes.size||0; renderFullLog(logRes.log);
+    if(job.status==="running"){document.getElementById('readonly-banner').classList.remove('show');document.getElementById('main-title').textContent=`Job #${jobId} — live`;clearForecast();startPoller(jobId)}
+    else{document.getElementById('readonly-banner').classList.add('show');stopPoller();job.status==="done"?tryLoadForecast(jobId):clearForecast()}
+    syncButtons();
+  }catch(_){logBox.innerHTML='<p class="fail">&gt; could not load job</p>'}
+}
+
+// ── train / run / cancel ──────────────────────────────────────────────────────
+document.getElementById("btn-train").addEventListener("click",async()=>{
+  if(!modelValid||!selectedModelId)return;
+  try{
+    const res=await fetch(`${BACKEND}/api/train`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({modelId:selectedModelId,datasetId:selectedDatasetId||undefined,extraArgs:document.getElementById("extra-args").value.trim()})});
+    const data=await res.json();
+    if(!res.ok){toast("error","Failed to start",data.error);return}
+    document.getElementById('main-title').textContent=`Job #${data.jobId} — live`;
+    document.getElementById('job-view-title').textContent=`Job #${data.jobId} — live`;
+    document.getElementById('job-view-id').textContent=`#${data.jobId}`;
+    document.getElementById('metrics-strip').classList.remove('show');
+    document.getElementById('progress-wrap').classList.remove('visible');
+    clearForecast(); logBox.innerHTML='<p class="sys">&gt; starting…</p>'; startPoller(data.jobId);
+  }catch(e){toast("error","Error",e.message)}
+});
+document.getElementById("btn-run").addEventListener("click",async()=>{
+  if(!modelValid||!selectedModelId)return;
+  try{
+    const res=await fetch(`${BACKEND}/api/run`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({modelId:selectedModelId,datasetId:selectedDatasetId||undefined,extraArgs:document.getElementById("extra-args").value.trim()})});
+    const data=await res.json();
+    if(!res.ok){toast("error","Failed to start",data.error);return}
+    document.getElementById('main-title').textContent=`Job #${data.jobId} — live`;
+    document.getElementById('job-view-title').textContent=`Job #${data.jobId} — live`;
+    document.getElementById('job-view-id').textContent=`#${data.jobId}`;
+    document.getElementById('metrics-strip').classList.remove('show');
+    document.getElementById('progress-wrap').classList.remove('visible');
+    clearForecast(); logBox.innerHTML='<p class="sys">&gt; starting…</p>'; startPoller(data.jobId);
+  }catch(e){toast("error","Error",e.message)}
+});
+document.getElementById("btn-cancel").addEventListener("click",async()=>{
+  if(!viewingJobId)return;
+  try{ await fetch(`${BACKEND}/api/cancel`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({jobId:viewingJobId})}) }
+  catch(e){toast("error","Cancel failed",e.message)}
+});
+document.getElementById("btn-pipeline").addEventListener("click",async()=>{
+  if(!modelValid||!selectedModelId)return;
+  const btn=document.getElementById("btn-pipeline");
+  btn.disabled=true; btn.textContent="⬡ Starting…";
+  try{
+    const res=await fetch(`${BACKEND}/api/pipeline`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({modelId:selectedModelId,datasetId:selectedDatasetId||undefined})});
+    const data=await res.json();
+    if(!res.ok) toast("error","Pipeline failed",data.error);
+    else toast("done","Pipeline triggered",`DAG run: ${data.dagRunId}`);
+  }catch(e){toast("error","Could not reach server",e.message)}
+  finally{btn.disabled=false;btn.textContent="⬡ Pipeline"}
+});
+
+// ══ SCHEDULES — grouped by model×dataset ══════════════════════════════════════
+
+function dagCronToHuman(cron){
+  if(!cron||cron==='—') return cron||'—';
+  const parts=cron.trim().split(/\s+/);
+  if(parts.length!==5) return cron;
+  const [minuteStr,hourStr,,,days]=parts;
+  let utcMinute=parseInt(minuteStr),utcHour=parseInt(hourStr);
+  if(isNaN(utcHour)||isNaN(utcMinute)) return cron;
+  let istMinute=utcMinute+30,istHour=utcHour+5;
+  if(istMinute>=60){istMinute-=60;istHour+=1}
+  istHour=istHour%24;
+  const h12=istHour===0?12:istHour>12?istHour-12:istHour;
+  const ampm=istHour<12?'AM':'PM';
+  const mStr=String(istMinute).padStart(2,'0');
+  const dayMap={'*':'daily','1-5':'weekdays','6,0':'weekends','1':'Mon','2':'Tue','3':'Wed','4':'Thu','5':'Fri'};
+  return `${h12}:${mStr} ${ampm} ${dayMap[days]||days} IST`;
+}
+
+function istToUtcCron(hour12,minute,ampm,days){
+  let istHour=parseInt(hour12);
+  if(ampm==='pm'&&istHour!==12) istHour+=12;
+  if(ampm==='am'&&istHour===12) istHour=0;
+  let utcMinute=parseInt(minute)-30,utcHour=istHour-5;
+  if(utcMinute<0){utcMinute+=60;utcHour-=1}
+  if(utcHour<0) utcHour+=24;
+  return `${utcMinute} ${utcHour} * * ${days}`;
+}
+
+function validateSchedIstTime(showToast){
+  const hourEl=document.getElementById('sched-ist-hour'),minuteEl=document.getElementById('sched-ist-minute');
+  const hourRaw=hourEl.value.trim(),minuteRaw=minuteEl.value.trim();
+  hourEl.classList.remove('sched-time-invalid'); minuteEl.classList.remove('sched-time-invalid');
+  if(!hourRaw&&!minuteRaw) return{ok:false,empty:true,msg:'— select a time —'};
+  if(!hourRaw){hourEl.classList.add('sched-time-invalid');const msg='Enter an hour (1–12).';if(showToast)toast('error','Invalid time',msg);return{ok:false,msg}}
+  if(!/^\d+$/.test(hourRaw)){hourEl.classList.add('sched-time-invalid');const msg='Hour must be a number.';if(showToast)toast('error','Invalid time',msg);return{ok:false,msg}}
+  const hour=parseInt(hourRaw,10);
+  if(hour>12){hourEl.classList.add('sched-time-invalid');const msg='Hour must be 1–12.';if(showToast)toast('error','Invalid time',msg);return{ok:false,msg}}
+  if(hour<1){hourEl.classList.add('sched-time-invalid');const msg='Hour between 1 and 12.';if(showToast)toast('error','Invalid time',msg);return{ok:false,msg}}
+  if(minuteRaw!==''&&!/^\d+$/.test(minuteRaw)){minuteEl.classList.add('sched-time-invalid');const msg='Minute must be a number.';if(showToast)toast('error','Invalid time',msg);return{ok:false,msg}}
+  const minute=minuteRaw===''?0:parseInt(minuteRaw,10);
+  if(minute<0||minute>59){minuteEl.classList.add('sched-time-invalid');const msg='Minute must be 0–59.';if(showToast)toast('error','Invalid time',msg);return{ok:false,msg}}
+  return{ok:true,hour,minute};
+}
+
+function updateCronPreview(){
+  const preview=document.getElementById('sched-cron-preview');
+  const v=validateSchedIstTime(false);
+  if(v.empty){preview.textContent='— select a time —';preview.classList.remove('sched-time-error');return}
+  if(!v.ok){preview.textContent=v.msg;preview.classList.add('sched-time-error');return}
+  preview.classList.remove('sched-time-error');
+  const ampm=document.getElementById('sched-ist-ampm').value;
+  const days=document.getElementById('sched-ist-days').value;
+  preview.textContent=`→ ${istToUtcCron(v.hour,v.minute,ampm,days)} UTC`;
+}
+
+function wireSchedTimeInputs(){
+  const minuteList=document.getElementById('sched-ist-minute-list');
+  if(minuteList&&!minuteList.options.length) minuteList.innerHTML=Array.from({length:60},(_,i)=>`<option value="${i}">`).join('');
+  ['sched-ist-hour','sched-ist-minute'].forEach(id=>{
+    const el=document.getElementById(id);
+    if(!el||el.dataset.schedTimeWired) return;
+    el.dataset.schedTimeWired='1';
+    el.addEventListener('input',updateCronPreview);
+    el.addEventListener('change',updateCronPreview);
+    el.addEventListener('blur',()=>validateSchedIstTime(true));
+  });
+  ['sched-ist-ampm','sched-ist-days'].forEach(id=>{ document.getElementById(id)?.addEventListener('change',updateCronPreview) });
+}
+wireSchedTimeInputs();
+
+// Group DAGs by model+dataset pair
+function groupDags(dags){
+  const groups=new Map();
+  // Collect system (hardcoded) DAGs into one shared group
+  const SYSTEM_KEY='__system__';
+  for(const d of dags){
+    const isHardcoded=!!d.is_hardcoded;
+    let key;
+    if(isHardcoded){
+      key=SYSTEM_KEY;
+    } else {
+      key=`${d.model_name||'?'}||${d.dataset_name||'?'}`;
+    }
+    if(!groups.has(key)){
+      groups.set(key,{
+        key,
+        label: isHardcoded ? 'System Pipelines' : `${d.model_name||'?'} × ${d.dataset_name||'?'}`,
+        model_name: isHardcoded ? '' : (d.model_name||''),
+        dataset_name: isHardcoded ? '' : (d.dataset_name||''),
+        isHardcoded,
+        dags:[]
+      });
+    }
+    groups.get(key).dags.push(d);
+  }
+  return Array.from(groups.values());
+}
+
+function runStateClass(state){ if(!state)return'none'; if(state==='success')return'success'; if(state==='running'||state==='queued')return'running'; if(state==='failed')return'failed'; return'none'; }
+
+function dagDomId(dagId){ return 'dagcard-'+String(dagId).replace(/[^a-zA-Z0-9_-]/g,'_'); }
+
+function renderDagItem(d){
+  const isHardcoded=!!d.is_hardcoded;
+  const isPaused=!!d.is_paused;
+  const stateClass=runStateClass(d.last_run_state);
+  const stateLabel=d.last_run_state||'never run';
+  const lastRunStr=d.last_run_start?new Date(d.last_run_start).toLocaleString('en-GB',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}):'—';
+  const iconLabel=isHardcoded?(d.dag_id==='eia_ingest'?'EIA':'⬡'):(d.model_name?d.model_name.charAt(0).toUpperCase():'U');
+  const cronInputId=`cron-input-${dagDomId(d.dag_id)}`;
+  const deleteBtn=isHardcoded
+    ?`<button class="dag-del-btn" disabled title="Hardcoded DAG" style="opacity:.25;cursor:not-allowed">✕</button>`
+    :`<button type="button" class="dag-del-btn" data-dag-action="delete" data-dag-id="${escAttr(d.dag_id)}" title="Delete DAG">✕</button>`;
+  return `<div class="dag-item ${isHardcoded?'hardcoded':'generated'}" id="${dagDomId(d.dag_id)}">
+    <div class="dag-item-header">
+      <div class="dag-item-icon ${isHardcoded?'hardcoded':'generated'}">${iconLabel}</div>
+      <div class="dag-item-info">
+        <div class="dag-item-name">${esc(d.dag_id)}${isHardcoded?'<span class="dag-hardcoded-pill">system</span>':''}</div>
+        <div class="dag-item-desc">${esc(d.description||'—')}</div>
+      </div>
+      <div class="dag-item-actions">
+        <button type="button" class="dag-trigger-btn" data-dag-action="trigger" data-dag-id="${escAttr(d.dag_id)}">▶ Run</button>
+        <button type="button" class="dag-pause-btn ${isPaused?'paused':'active'}" data-dag-action="pause" data-dag-id="${escAttr(d.dag_id)}" data-paused="${isPaused?'1':'0'}">${isPaused?'Paused':'Active'}</button>
+        ${deleteBtn}
+      </div>
+    </div>
+    <div class="dag-item-body">
+      <div class="dag-meta-row">
+        <div class="dag-meta-item">
+          <div class="dag-meta-label">Last run</div>
+          <div class="dag-meta-value">${lastRunStr}</div>
+        </div>
+        <div class="dag-meta-item">
+          <div class="dag-meta-label">Last state</div>
+          <div class="dag-meta-value"><span class="run-state ${stateClass}">${esc(stateLabel)}</span></div>
+        </div>
+      </div>
+      <div class="dag-meta-item">
+        <div class="dag-meta-label">Schedule (UTC)</div>
+        <div class="dag-cron-edit">
+          <input class="dag-cron-input" id="${cronInputId}" data-dag-id="${escAttr(d.dag_id)}" value="${esc(d.cron||d.schedule||'')}" placeholder="0 8 * * *" title="${esc(dagCronToHuman(d.cron||d.schedule||''))}"/>
+          <button type="button" class="dag-cron-save" data-dag-action="save-cron" data-dag-id="${escAttr(d.dag_id)}">Save</button>
+        </div>
+        <div style="font-family:'DM Mono',monospace;font-size:9px;color:var(--text-dim);margin-top:3px">${esc(dagCronToHuman(d.cron||d.schedule||''))}</div>
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderDagGroup(group, startOpen=false){
+  const id='daggrp-'+group.key.replace(/[^a-zA-Z0-9_-]/g,'_');
+  const count=group.dags.length;
+  const runStates=group.dags.map(d=>d.last_run_state).filter(Boolean);
+  const anyRunning=runStates.some(s=>s==='running'||s==='queued');
+  const anyFailed=runStates.some(s=>s==='failed');
+  const statusDot=anyRunning?'🟡':anyFailed?'🔴':runStates.length?'🟢':'⬜';
+  return `<div class="dag-group-card${startOpen?' open':''}" id="${id}">
+    <div class="dag-group-header" onclick="toggleDagGroup('${id}')">
+      <div class="dag-group-icon">${group.isHardcoded?'⚙':'⬡'}</div>
+      <div class="dag-group-name">${statusDot} ${esc(group.label)}</div>
+      <div class="dag-group-count">${count} DAG${count!==1?'s':''}</div>
+      <div class="dag-group-chevron">▾</div>
+    </div>
+    <div class="dag-group-body">
+      ${group.dags.map(d=>renderDagItem(d)).join('')}
+    </div>
+  </div>`;
+}
+
+function toggleDagGroup(id){
+  const card=document.getElementById(id);
+  if(card) card.classList.toggle('open');
+}
+
+function wireDagListActions(){
+  const list=document.getElementById('dag-list');
+  if(!list||list.dataset.dagActionsWired) return;
+  list.dataset.dagActionsWired='1';
+  list.addEventListener('click',(e)=>{
+    const btn=e.target.closest('[data-dag-action]');
+    if(!btn) return;
+    e.stopPropagation();
+    const dagId=btn.dataset.dagId,action=btn.dataset.dagAction;
+    if(action==='trigger') triggerDag(dagId,btn);
+    else if(action==='delete') deleteDag(dagId,btn);
+    else if(action==='pause') toggleDagPause(dagId,btn.dataset.paused==='1',btn);
+    else if(action==='save-cron') saveDagCron(dagId,btn);
+  });
+}
+wireDagListActions();
+
+const deletingDags=new Set();
+
+async function loadSchedules(){
+  const list=document.getElementById('dag-list');
+  list.innerHTML='<div class="dag-loading">Fetching DAGs…</div>';
+  try{
+    const dags=await fetch(`${BACKEND}/api/airflow/dags`).then(r=>r.json());
+    if(!Array.isArray(dags)) throw new Error(dags.error||'Bad response');
+    // Sort: hardcoded first
+    const hcOrder=['eia_ingest','launcher_pipeline'];
+    dags.sort((a,b)=>{
+      const ai=hcOrder.indexOf(a.dag_id),bi=hcOrder.indexOf(b.dag_id);
+      if(ai!==-1&&bi!==-1) return ai-bi;
+      if(ai!==-1) return -1;
+      if(bi!==-1) return 1;
+      return (b.created_at||0)-(a.created_at||0);
+    });
+    document.getElementById('sched-count').textContent=`${dags.length} pipeline${dags.length!==1?'s':''}`;
+    if(!dags.length){ list.innerHTML='<div class="dag-empty">No DAGs found in Airflow.</div>'; return; }
+    const groups=groupDags(dags);
+    // auto-open groups with only 1 DAG
+    list.innerHTML=groups.map((g,i)=>renderDagGroup(g, g.dags.length===1||i<2)).join('');
+  }catch(e){
+    list.innerHTML=`<div class="dag-empty">Could not reach Airflow: ${esc(e.message)}</div>`;
+  }
+}
+
+async function addDag(){
+  const modelId=document.getElementById('sched-model-sel').value;
+  const datasetId=document.getElementById('sched-dataset-sel').value;
+  const ampm=document.getElementById('sched-ist-ampm').value;
+  const days=document.getElementById('sched-ist-days').value;
+  const desc=document.getElementById('sched-desc-input').value.trim();
+  const time=validateSchedIstTime(true);
+  const btn=document.querySelector('#view-schedules .btn-add');
+  if(!modelId){toast('error','Select a model','');return}
+  if(!datasetId){toast('error','Select a dataset','');return}
+  if(!time.ok) return;
+  const cron=istToUtcCron(time.hour,time.minute,ampm,days);
+  if(btn){btn.disabled=true;btn.textContent='Creating…'}
+  try{
+    const r=await fetch(`${BACKEND}/api/airflow/dags`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({modelId:parseInt(modelId),datasetId:parseInt(datasetId),cron,description:desc,istHour:time.hour,istMinute:time.minute,istAmpm:ampm,istDays:days})});
+    const data=await r.json().catch(()=>({}));
+    if(!apiSuccess(r,data)){toast('error','Could not create DAG',data.error||r.statusText);return}
+    toast('done','DAG created',data.note||`DAG ${data.dag_id} created.`);
+    document.getElementById('sched-desc-input').value='';
+    setTimeout(()=>loadSchedules(),400);
+    setTimeout(()=>loadSchedules(),5000);
+  }catch(e){ toast('error','Could not create DAG',e.message); }
+  finally{ if(btn){btn.disabled=false;btn.textContent='+ Create DAG'} }
+}
+
+async function saveDagCron(dagId,btn){
+  const input=document.getElementById(`cron-input-${dagDomId(dagId)}`)||document.querySelector(`.dag-cron-input[data-dag-id="${CSS.escape(dagId)}"]`);
+  if(!input){toast('error','Could not update schedule','Cron input not found');return}
+  const cron=input.value.trim();
+  if(!cron||cron.split(/\s+/).length!==5){toast('error','Invalid cron','Must have 5 parts e.g. 0 8 * * *');return}
+  btn.disabled=true;btn.textContent='Saving…';
+  const r=await fetch(`${BACKEND}/api/airflow/dags/${encodeURIComponent(dagId)}/schedule`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({cron})});
+  const data=await r.json();
+  btn.disabled=false;btn.textContent='Save';
+  if(!r.ok){toast('error','Could not update schedule',data.error);return}
+  toast('done','Schedule updated',`${dagId} → ${cron}`);
+  setTimeout(loadSchedules,2000);
+}
+
+async function triggerDag(dagId,btn){
+  btn.disabled=true;btn.textContent='…';
+  const r=await fetch(`${BACKEND}/api/airflow/dags/${encodeURIComponent(dagId)}/trigger`,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+  const data=await r.json();
+  btn.disabled=false;btn.textContent='▶ Run';
+  if(!r.ok){toast('error','Could not trigger DAG',data.error);return}
+  toast('done','DAG triggered',`Run ID: ${data.dag_run_id}`);
+  setTimeout(loadSchedules,3000);
+}
+
+async function toggleDagPause(dagId,paused,btn){
+  const r=await fetch(`${BACKEND}/api/airflow/dags/${encodeURIComponent(dagId)}/pause`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({paused:!!paused})});
+  const data=await r.json();
+  if(!r.ok){toast('error','Could not update DAG',data.error);return}
+  btn.className=`dag-pause-btn ${paused?'paused':'active'}`;
+  btn.textContent=paused?'Paused':'Active';
+  btn.dataset.paused=paused?'1':'0';
+  toast('done',paused?'DAG paused':'DAG activated',dagId);
+}
+
+async function deleteDag(dagId,btn){
+  if(deletingDags.has(dagId)) return;
+  if(!confirm(`Delete DAG "${dagId}"? This removes the DAG file and cannot be undone.`)) return;
+  deletingDags.add(dagId);
+  const card=document.getElementById(dagDomId(dagId));
+  if(card) card.style.opacity='0.5';
+  if(btn){btn.disabled=true;btn.textContent='…'}
+  const ctrl=new AbortController();
+  const timer=setTimeout(()=>ctrl.abort(),15000);
+  try{
+    const r=await fetch(`${BACKEND}/api/airflow/dags/${encodeURIComponent(dagId)}`,{method:'DELETE',signal:ctrl.signal});
+    const d=await r.json().catch(()=>({}));
+    if(!apiSuccess(r,d)){toast('error','Could not delete DAG',d.error||r.statusText);return}
+    if(card) card.remove();
+    toast('done','DAG deleted',dagId);
+    setTimeout(()=>loadSchedules(),500);
+  }catch(e){
+    toast('error','Could not delete DAG',e.name==='AbortError'?'Timed out':e.message);
+  }finally{
+    clearTimeout(timer);
+    deletingDags.delete(dagId);
+    if(card&&card.isConnected) card.style.opacity='';
+    if(btn){btn.disabled=false;btn.textContent='✕'}
+  }
+}
+
+async function populateScheduleDropdowns(){
+  const [models,datasets]=await Promise.all([
+    fetch(`${BACKEND}/api/models`).then(r=>r.json()),
+    fetch(`${BACKEND}/api/datasets`).then(r=>r.json()),
+  ]);
+  document.getElementById('sched-model-sel').innerHTML=`<option value="">— model —</option>`+models.map(m=>`<option value="${m.id}">${esc(m.name)}</option>`).join('');
+  document.getElementById('sched-dataset-sel').innerHTML=`<option value="">— dataset —</option>`+datasets.map(d=>`<option value="${d.id}">${esc(d.name)}</option>`).join('');
+  wireSchedTimeInputs();
+}
+
+// ══ ACCURACY RECORDS view ════════════════════════════════════════════════════
+let phChartInstance=null;
+
+function phFmtDate(ts){ if(!ts)return'—'; const d=new Date(ts); return d.toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'})+' '+d.toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'}) }
+function phAccClass(a){ if(a==null)return'mid'; return a>=88?'hi':a>=82?'mid':'lo' }
+function phSmapeColor(v){ if(v==null)return'var(--text-muted)'; return v<10?'var(--success)':v<15?'var(--warn)':'var(--error)' }
+
+function populateArFilters(rows){ 
+  const models=[...new Set(rows.map(r=>r.model_name).filter(Boolean))].sort();
+  const datasets=[...new Set(rows.map(r=>r.dataset_name).filter(Boolean))].sort();
+  const mSel=document.getElementById('ar-filter-model');
+  const dSel=document.getElementById('ar-filter-dataset');
+  const mVal=mSel.value,dVal=dSel.value;
+  mSel.innerHTML='<option value="">All models</option>'+models.map(m=>`<option value="${esc(m)}">${esc(m)}</option>`).join('');
+  dSel.innerHTML='<option value="">All datasets</option>'+datasets.map(d=>`<option value="${esc(d)}">${esc(d)}</option>`).join('');
+  if(mVal) mSel.value=mVal;
+  if(dVal) dSel.value=dVal;
+}
+
+function renderPhStats(rows){
+  const strip=document.getElementById('ph-stat-strip');
+  if(!rows.length){strip.style.display='none';return}
+  strip.style.display='grid';
+  const latest=rows[0];
+  const best=rows.reduce((b,r)=>((r.accuracypercentage??-1)>(b?.accuracypercentage??-1)?r:b),null);
+  document.getElementById('ph-stat-runs').textContent=rows.length;
+  document.getElementById('ph-stat-runs-sub').textContent=`since ${phFmtDate(rows[rows.length-1]?.recorded_at).split(',')[0]}`;
+  document.getElementById('ph-stat-best').textContent=best?.accuracypercentage!=null?best.accuracypercentage.toFixed(1)+'%':'—';
+  document.getElementById('ph-stat-best-sub').textContent=best?`run #${best.job_id} · ${phFmtDate(best.recorded_at).split(',')[0]}`:'';
+  document.getElementById('ph-stat-smape').textContent=latest?.smape!=null?latest.smape.toFixed(2):'—';
+  document.getElementById('ph-stat-smape-sub').textContent=latest?`run #${latest.job_id}`:'';
+  document.getElementById('ph-stat-rmse').textContent=latest?.rmse!=null?latest.rmse.toFixed(2):'—';
+  document.getElementById('ph-stat-rmse-sub').textContent=latest?`run #${latest.job_id}`:'';
+}
+
+function renderPhTable(rows){
+  const tbody=document.getElementById('ph-hist-tbody');
+  document.getElementById('ph-hist-count').textContent=rows.length?`${rows.length} entr${rows.length===1?'y':'ies'}`:'—';
+  if(!rows.length){
+    tbody.innerHTML=`<tr><td colspan="10"><div class="ph-empty">No accuracy records yet.</div></td></tr>`;
+    return;
+  }
+  tbody.innerHTML=rows.map(r=>{
+    const acc=r.accuracypercentage;
+    const cls=phAccClass(acc);
+    const trainPill=r.train_job_id?`<span class="job-pill train" onclick="event.stopPropagation();showView('job',${r.train_job_id})">#${r.train_job_id} train</span>`:'<span style="color:var(--text-dim);font-size:10px">—</span>';
+    const runPill=r.job_id?`<span class="job-pill run" onclick="event.stopPropagation();showView('job',${r.job_id})">#${r.job_id} run</span>`:'<span style="color:var(--text-dim);font-size:10px">—</span>';
+    const modelObj=modelsCache.find(m=>m.name===r.model_name);
+    const pubBtn=modelObj
+      ?`<button class="btn-pub-row" onclick="openRowPublishModal(${modelObj.id},'${escAttr(r.model_name)}',${r.job_id||'null'},${acc!=null?acc:'null'})">↑ Publish</button>`
+      :`<span style="font-family:'DM Mono',monospace;font-size:10px;color:var(--text-dim)">—</span>`;
+    return `<tr>
+      <td style="color:var(--text-dim)">${r.id}</td>
+      <td style="color:var(--text)">${esc(r.model_name||'—')}</td>
+      <td>${esc(r.dataset_name||'—')}</td>
+      <td>${phFmtDate(r.recorded_at)}</td>
+      <td><div class="acc-bar-cell"><div class="acc-track"><div class="acc-fill ${cls}" style="width:${acc!=null?Math.min(100,acc).toFixed(0):0}%"></div></div><span class="acc-num">${acc!=null?acc.toFixed(1)+'%':'—'}</span></div></td>
+      <td style="color:${phSmapeColor(r.smape)}">${r.smape!=null?r.smape.toFixed(2):'—'}</td>
+      <td>${r.rmse!=null?r.rmse.toFixed(2):'—'}</td>
+      <td>${trainPill}</td>
+      <td>${runPill}</td>
+      <td>${pubBtn}</td>
+    </tr>`;
+  }).join('');
+}
+
+function applyArFilters(){
+  const mFilter=document.getElementById('ar-filter-model').value;
+  const dFilter=document.getElementById('ar-filter-dataset').value;
+  const filtered=allAccuracyRows.filter(r=>
+    (!mFilter||r.model_name===mFilter)&&
+    (!dFilter||r.dataset_name===dFilter)
+  );
+  renderPhStats(filtered);
+  renderPhChart(filtered);
+  renderPhTable(filtered);
+}
+
+let phChartView = 'acc';
+
+function phChartDatasets(view, chrono, accData, smapeData) {
+  const accDS = {
+    label:'Accuracy %', data:accData,
+    borderColor:'#00e89a', backgroundColor:'rgba(0,232,154,0.08)',
+    borderWidth:2, pointRadius:3, pointBackgroundColor:'#00e89a',
+    tension:0.3, yAxisID:'y', spanGaps:true,
+  };
+  const smaDS = {
+    label:'sMAPE', data:smapeData,
+    borderColor:'#ffb347', backgroundColor:'rgba(255,179,71,0.06)',
+    borderWidth:2, pointRadius:3, pointBackgroundColor:'#ffb347',
+    tension:0.3, borderDash:[4,3], spanGaps:true,
+    yAxisID: view === 'both' ? 'y2' : 'y',
+  };
+  if(view==='acc') return [accDS];
+  if(view==='sma') return [smaDS];
+  return [accDS, smaDS];
+}
+
+function phChartScales(view) {
+  const base = { grid:{color:'rgba(30,37,48,0.8)'}, ticks:{font:{family:'DM Mono',size:9},maxRotation:0,autoSkip:true,maxTicksLimit:8} };
+  const x = { ...base, ticks:{...base.ticks, color:'#4a5568'} };
+  if(view==='acc') return { x, y:{...base, position:'left', ticks:{...base.ticks, color:'#00e89a', callback:v=>v+'%'}} };
+  if(view==='sma') return { x, y:{...base, position:'left', ticks:{...base.ticks, color:'#ffb347'}} };
+  return {
+    x,
+    y:{ ...base, position:'left', ticks:{...base.ticks, color:'#00e89a', callback:v=>v+'%'} },
+    y2:{ position:'right', grid:{drawOnChartArea:false}, ticks:{color:'#ffb347', font:{family:'DM Mono',size:9}} }
+  };
+}
+
+function phSetView(view) {
+  phChartView = view;
+  ['acc','sma','both'].forEach(v => {
+    const btn = document.getElementById(`ph-tog-${v}`);
+    if(btn) btn.className = 'ph-tog-btn' + (v===view ? ` ph-tog-active-${v}` : '');
+  });
+  const legAcc = document.getElementById('ph-leg-acc');
+  const legSma = document.getElementById('ph-leg-sma');
+  if(legAcc) legAcc.classList.toggle('ph-leg-dimmed', view==='sma');
+  if(legSma) legSma.classList.toggle('ph-leg-dimmed', view==='acc');
+  if(phChartInstance && phChartInstance._chartData) {
+    const {chrono, accData, smapeData} = phChartInstance._chartData;
+    phChartInstance.data.datasets = phChartDatasets(view, chrono, accData, smapeData);
+    phChartInstance.options.scales = phChartScales(view);
+    phChartInstance.update('active');
+  }
+}
+
+function renderPhChart(rows) {
+  const panel = document.getElementById('ph-chart-panel');
+  if(!rows.length){panel.style.display='none'; return}
+  panel.style.display='block';
+  const chrono = [...rows].reverse();
+  const labels = chrono.map(r => new Date(r.recorded_at).toLocaleDateString('en-GB',{day:'2-digit',month:'short'}));
+  const accData = chrono.map(r => r.accuracypercentage!=null ? parseFloat(r.accuracypercentage.toFixed(2)) : null);
+  const smapeData = chrono.map(r => r.smape!=null ? parseFloat(r.smape.toFixed(2)) : null);
+  if(phChartInstance){phChartInstance.destroy(); phChartInstance=null}
+  phChartView = 'acc';
+  ['acc','sma','both'].forEach(v => {
+    const btn = document.getElementById(`ph-tog-${v}`);
+    if(btn) btn.className = 'ph-tog-btn' + (v==='acc' ? ' ph-tog-active-acc' : '');
+  });
+  const legAcc=document.getElementById('ph-leg-acc'), legSma=document.getElementById('ph-leg-sma');
+  if(legAcc) legAcc.classList.remove('ph-leg-dimmed');
+  if(legSma) legSma.classList.add('ph-leg-dimmed');
+  phChartInstance = new Chart(document.getElementById('ph-acc-chart'), {
+    type:'line',
+    data:{ labels, datasets: phChartDatasets('acc', chrono, accData, smapeData) },
+    options:{
+      responsive:true, maintainAspectRatio:false,
+      plugins:{
+        legend:{display:false},
+        tooltip:{
+          mode:'index', intersect:false,
+          backgroundColor:'#0d1117', borderColor:'#2a3444', borderWidth:1,
+          titleColor:'#cdd6e0', bodyColor:'#7a8fa3',
+          titleFont:{family:'DM Mono',size:11}, bodyFont:{family:'DM Mono',size:11},
+        }
+      },
+      scales: phChartScales('acc'),
+    }
+  });
+  phChartInstance._chartData = {chrono, accData, smapeData};
+}
+async function loadPipelineHistory(){
+  try{
+    // Also ensure modelsCache is populated for the publish button
+    if(!modelsCache.length) modelsCache=await fetch(`${BACKEND}/api/models`).then(r=>r.json());
+    const rows=await fetch(`${BACKEND}/api/accuracy/all`).then(r=>r.json());
+    allAccuracyRows=rows;
+    populateArFilters(rows);
+    applyArFilters();
+  }catch(e){
+    document.getElementById('ph-hist-tbody').innerHTML=`<tr><td colspan="10"><div class="ph-empty">Could not load accuracy data.</div></td></tr>`;
+  }
+}
+
+// ── Publish from accuracy row ──────────────────────────────────────────────────
+function openRowPublishModal(modelId, modelName, jobId, accuracy){
+  rowPublishContext={modelId,modelName,jobId,accuracy};
+  document.getElementById('pub-modal-info').innerHTML=
+    `Publishing model: <strong style="color:var(--accent)">${esc(modelName)}</strong>`+
+    (jobId?` · linked to job #${jobId}`:'') +
+    (accuracy!=null?` · accuracy: ${accuracy.toFixed(1)}%`:'');
+  document.getElementById('pub-modal-tag').value='';
+  document.getElementById('pub-modal-notes').value='';
+  document.getElementById('pub-modal-error').style.display='none';
+  document.getElementById('pub-modal-error').textContent='';
+  document.getElementById('pub-modal-confirm-btn').disabled=false;
+  document.getElementById('pub-modal-confirm-btn').textContent='↑ Publish';
+  openInfoModal('publish');
+}
+
+async function confirmRowPublish(){
+  if(!rowPublishContext) return;
+  const {modelId,modelName,jobId,accuracy}=rowPublishContext;
+  const tag=document.getElementById('pub-modal-tag').value.trim();
+  const notes=document.getElementById('pub-modal-notes').value.trim();
+  const btn=document.getElementById('pub-modal-confirm-btn');
+  const errEl=document.getElementById('pub-modal-error');
+  errEl.style.display='none';
+  btn.disabled=true; btn.textContent='Publishing…';
+  try{
+    const r=await fetch(`${BACKEND}/api/models/${modelId}/publish`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tag:tag||undefined,notes,jobId:jobId||undefined})});
+    const data=await r.json();
+    if(!r.ok){errEl.textContent=data.error||r.statusText;errEl.style.display='block';return}
+    toast('done',`Published ${data.tag}`,`${data.fileCount} file${data.fileCount!==1?'s':''}${data.accuracy!=null?' · accuracy '+data.accuracy.toFixed(1)+'%':''}`);
+    closeInfoModal('publish');
+    // Refresh versions panel if open
+    if(openVersionPanels.has(modelId)) refreshModelVersionPanel(modelId);
+  }catch(e){
+    errEl.textContent=e.message; errEl.style.display='block';
+  }finally{
+    btn.disabled=false; btn.textContent='↑ Publish';
+  }
+}
+
+// ══ PUBLISH VIEW ═════════════════════════════════════════════════════════════
+let pubModelId=null;
+
+async function populatePubModelDropdown(){
+  const models=await fetch(`${BACKEND}/api/models`).then(r=>r.json());
+  modelsCache=models;
+  const sel=document.getElementById('pub-model-sel');
+  sel.innerHTML='<option value="">— select model —</option>'+models.map(m=>`<option value="${m.id}">${esc(m.name)}</option>`).join('');
+  if(pubModelId) sel.value=pubModelId;
+}
+
+function onPubModelChange(){
+  pubModelId=parseInt(document.getElementById('pub-model-sel').value)||null;
+  document.getElementById('pub-hero').style.display='none';
+  document.getElementById('versions-list').innerHTML='<div class="versions-empty">Loading…</div>';
+  if(!pubModelId){document.getElementById('versions-list').innerHTML='<div class="versions-empty">Select a model.</div>';return}
+  loadPublishView();
+}
+
+async function loadPublishView(){
+  if(!pubModelId) return;
+  try{
+    const data=await fetch(`${BACKEND}/api/models/${pubModelId}/versions`).then(r=>r.json());
+    if(data.latest){
+      document.getElementById('pub-hero').style.display='flex';
+      document.getElementById('pub-hero-tag').textContent=data.latest;
+      const fc=(data.vlatest||[]).length;
+      document.getElementById('pub-hero-sub').textContent=`${fc} file${fc!==1?'s':''}`;
+    } else { document.getElementById('pub-hero').style.display='none'; }
+    renderVersionsList(data);
+  }catch(e){
+    document.getElementById('versions-list').innerHTML=`<div class="versions-empty">Could not load versions: ${esc(e.message)}</div>`;
+  }
+}
+
+function renderVersionsList(data){
+  const container=document.getElementById('versions-list');
+  const versions=[...(data.versions||[])].reverse();
+  if(!versions.length){container.innerHTML='<div class="versions-empty">No versions published yet.</div>';return}
+  container.innerHTML=versions.map(v=>{
+    const isLatest=v.tag===data.latest;
+    const accStr=v.accuracy!=null?v.accuracy.toFixed(1)+'%':null;
+    return `<div class="version-card ${isLatest?'is-latest':''}" id="vercard-${esc(v.tag)}">
+      <div class="version-card-header">
+        <span class="version-tag">${esc(v.tag)}</span>
+        ${isLatest?'<span class="version-latest-badge">latest</span>':''}
+        <div class="version-meta">
+          ${accStr?`<div class="version-meta-item">accuracy <span>${esc(accStr)}</span></div>`:''}
+          ${v.jobId?`<div class="version-meta-item">job <span>#${esc(String(v.jobId))}</span></div>`:''}
+          <div class="version-meta-item">${esc(new Date(v.publishedAt).toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'}))}</div>
+        </div>
+        <button class="version-del-btn" ${isLatest?'disabled title="Cannot delete current latest"':''} data-tag="${escAttr(v.tag)}" onclick="deletePubVersion('${escAttr(v.tag)}')">✕</button>
+      </div>
+      ${v.notes?`<div class="version-notes">${esc(v.notes)}</div>`:''}
+      <div class="version-files-toggle">
+        <button class="btn-toggle-files" onclick="toggleVersionFiles('${escAttr(v.tag)}')">▸ Files (${(v.files||[]).length})</button>
+      </div>
+      <div class="version-file-list" id="verfiles-${esc(v.tag)}" style="display:none">
+        ${(v.files||[]).map(f=>`<div class="version-file-item"><span>${fileIcon(f.name)}${esc(f.name)}</span><a href="${esc(f.url)}" target="_blank" rel="noopener">↓ download</a></div>`).join('')}
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function toggleVersionFiles(tag){
+  const el=document.getElementById(`verfiles-${tag}`);
+  const btn=el?.previousElementSibling?.querySelector('.btn-toggle-files');
+  if(!el) return;
+  const open=el.style.display==='none';
+  el.style.display=open?'flex':'none';
+  el.style.flexDirection='column';
+  if(btn) btn.textContent=btn.textContent.replace(open?'▸':'▾',open?'▾':'▸');
+}
+
+let pubJobLookupTimer;
+async function onPubJobLookup(){
+  const jobId=parseInt(document.getElementById('pub-job-input').value);
+  const result=document.getElementById('pub-acc-result');
+  result.textContent='';
+  clearTimeout(pubJobLookupTimer);
+  if(!jobId) return;
+  pubJobLookupTimer=setTimeout(async()=>{
+    try{
+      const rows=await fetch(`${BACKEND}/api/accuracy/all`).then(r=>r.json());
+      const match=rows.find(r=>r.job_id===jobId);
+      result.textContent=match?.accuracypercentage!=null?`✓ accuracy: ${match.accuracypercentage.toFixed(1)}%`:'no accuracy record found';
+    }catch(_){result.textContent='lookup failed'}
+  },400);
+}
+
+async function submitPublish(){
+  if(!pubModelId){toast('error','Select a model','');return}
+  const tag=document.getElementById('pub-tag-input').value.trim();
+  const jobId=parseInt(document.getElementById('pub-job-input').value)||undefined;
+  const notes=document.getElementById('pub-notes-input').value.trim();
+  const btn=document.getElementById('pub-submit-btn'),errEl=document.getElementById('pub-form-error');
+  errEl.style.display='none';
+  btn.disabled=true; btn.textContent='↑ Publishing…';
+  try{
+    const r=await fetch(`${BACKEND}/api/models/${pubModelId}/publish`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tag:tag||undefined,notes,jobId})});
+    const data=await r.json();
+    if(!r.ok){errEl.textContent=data.error||r.statusText;errEl.style.display='block';toast('error','Publish failed',data.error);return}
+    toast('done',`Published ${data.tag}`,`${data.fileCount} file${data.fileCount!==1?'s':''}${data.accuracy!=null?' · accuracy '+data.accuracy.toFixed(1)+'%':''}`);
+    document.getElementById('pub-tag-input').value='';
+    document.getElementById('pub-job-input').value='';
+    document.getElementById('pub-notes-input').value='';
+    document.getElementById('pub-acc-result').textContent='';
+    loadPublishView();
+    if(openVersionPanels.has(pubModelId)) refreshModelVersionPanel(pubModelId);
+  }catch(e){errEl.textContent=e.message;errEl.style.display='block';toast('error','Publish failed',e.message)}
+  finally{btn.disabled=false;btn.textContent='↑ Publish'}
+}
+
+async function deletePubVersion(tag){ 
+  if(!pubModelId) return;
+  if(!confirm(`Delete version "${tag}"? This cannot be undone.`)) return;
+  const r=await fetch(`${BACKEND}/api/models/${pubModelId}/versions/${encodeURIComponent(tag)}`,{method:'DELETE'});
+  const data=await r.json();
+  if(!r.ok){toast('error','Delete failed',data.error);return}
+  toast('done',`Deleted ${tag}`,'');
+  loadPublishView();
+}
+
+document.getElementById('model-pkl-picker').addEventListener('change', function() {
+  const files = this.files;
+  if (!files || !files.length) return;
+  const fileName = files[0].name || 'model';
+  const modelName = fileName.replace(/\.(pkl|joblib)$/i, '');
+  document.getElementById('model-add-name').value = document.getElementById('model-add-name').value || modelName;
+  document.getElementById('model-upload-status').style.display = 'block';
+  document.getElementById('model-upload-status').textContent = `${files.length} model file(s) ready — click Add Model to upload`;
+});
+
+document.getElementById('dataset-folder-picker').addEventListener('change', function() {
+  const files = this.files;
+  if (!files || !files.length) return;
+  const folderName = files[0].webkitRelativePath.split('/')[0];
+  document.getElementById('dataset-add-path').value = folderName;
+  document.getElementById('dataset-add-name').value = document.getElementById('dataset-add-name').value || folderName;
+});
+
+// ── boot ──────────────────────────────────────────────────────────────────────
+window.addEventListener("load",()=>{
+  const p=new URLSearchParams(location.search);
+  if(p.has("job"))      showView("job",parseInt(p.get("job")));
+  else if(p.has("models"))   showView("models");
+  else if(p.has("datasets")) showView("datasets");
+  else if(p.has("schedules"))showView("schedules");
+  else if(p.has("records"))  showView("pipeline");
+  else if(p.has("publish"))  showView("publish");
+  else showView("list");
+});
+</script>
+</body>
+</html>

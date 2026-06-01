@@ -1,0 +1,102 @@
+name: Playwright Tests
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  test:
+    timeout-minutes: 60
+    runs-on: ubuntu-latest
+
+    env:
+      # Launcher
+      LAUNCHER_PORT:    "5557"
+      # Point at non-existent Airflow/MinIO so the server starts cleanly
+      # and the tests assert 502 error shapes rather than hanging
+      AIRFLOW_URL:      "http://localhost:18080"
+      AIRFLOW_USERNAME: "admin"
+      AIRFLOW_PASSWORD: "admin"
+      MINIO_ENDPOINT:   "localhost"
+      MINIO_PORT:       "19000"
+      MINIO_ACCESS_KEY: "testkey"
+      MINIO_SECRET_KEY: "testsecret"
+      # Use a throwaway SQLite DB — never touches jobs.db in the repo
+      DB_PATH:          "./test_jobs.db"
+      # DAGs folder inside the repo (created below) — no Docker volume needed
+      HOST_DAGS_PATH:   "./test_dags"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright browsers (chromium only for CI)
+        run: npx playwright install --with-deps chromium
+
+      # Create the test_dags folder the server expects to write DAG files into.
+      # Also seed a minimal dag_config.json and dag_template.py.txt so the
+      # Airflow DAG endpoints don't crash on boot even without Docker.
+      - name: Set up test DAGs directory
+        run: |
+          mkdir -p test_dags
+
+          # Minimal dag_config.json — server reads this on boot
+          cat > test_dags/dag_config.json << 'EOF'
+          {
+            "eia_ingest":        { "schedule": "45 6 * * *", "description": "EIA ingest (CI stub)" },
+            "launcher_pipeline": { "schedule": "0 8 * * *",  "description": "Launcher pipeline (CI stub)" }
+          }
+          EOF
+
+          # Minimal dag template — must contain all <<<PLACEHOLDER>>> tokens the
+          # server substitutes when writing a new DAG file.
+          cat > test_dags/dag_template.py.txt << 'EOF'
+          # Auto-generated DAG — do not edit by hand
+          # dag_id:       <<<DAG_ID>>>
+          # model:        <<<MODEL_NAME>>>
+          # dataset:      <<<DATASET_NAME>>>
+          # dataset_path: <<<DATASET_PATH>>>
+          # created_at:   <<<CREATED_AT>>>
+
+          from airflow import DAG
+          from airflow.operators.python import PythonOperator
+          from datetime import datetime
+
+          with DAG(
+              dag_id="<<<DAG_ID>>>",
+              schedule_interval="<<<CRON>>>",
+              start_date=datetime(2024, 1, 1),
+              catchup=False,
+          ) as dag:
+              def noop(**kwargs):
+                  pass
+              PythonOperator(task_id="stub", python_callable=noop)
+          EOF
+
+      - name: Run Playwright tests
+        run: npx playwright test
+
+      - name: Upload Playwright report
+        uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 30
+
+      # Clean up the ephemeral test DB so it never gets committed
+      - name: Clean up test artefacts
+        if: always()
+        run: |
+          rm -f test_jobs.db
+          rm -rf test_dags
+          rm -rf logs/job_*.log

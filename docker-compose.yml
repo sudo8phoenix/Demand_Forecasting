@@ -1,0 +1,68 @@
+version: '3.8'
+
+services:
+  minio:
+    image: minio/minio
+    container_name: launcher-minio
+    command: server /data --console-address ":9001"
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-minioadmin123}
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      retries: 5
+
+  minio-init:
+    image: minio/mc
+    container_name: launcher-minio-init
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c "
+      mc alias set local http://minio:9000 $${MINIO_ACCESS_KEY:-minioadmin} $${MINIO_SECRET_KEY:-minioadmin123};
+      mc mb --ignore-existing local/models;
+      mc mb --ignore-existing local/datasets;
+      mc mb --ignore-existing local/logs;
+      mc mb --ignore-existing local/outputs;
+      exit 0;
+      "
+
+  launcher:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: launcher-app
+    ports:
+      - "5557:5557"
+    environment:
+      LAUNCHER_PORT: 5557
+      MINIO_ENDPOINT: minio
+      MINIO_PORT: 9000
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin123}
+      AIRFLOW_URL: ${AIRFLOW_URL}
+      AIRFLOW_USERNAME: ${AIRFLOW_USERNAME}
+      AIRFLOW_PASSWORD: ${AIRFLOW_PASSWORD}
+      DATA_DIR: /app/dags
+      HOST_DAGS_PATH: /app/dags
+      DB_PATH: /app/data/jobs.db
+      DEFAULT_MODEL_NAME: ${DEFAULT_MODEL_NAME:-lightgbm_fitted_model}
+    volumes:
+      - ./airflow-launcher/dags:/app/dags
+      - ./models:/app/models
+      - ./datasets:/app/datasets
+      - launcher-db:/app/data
+    depends_on:
+      minio:
+        condition: service_healthy
+
+volumes:
+  minio-data:
+  launcher-db:

@@ -1,0 +1,484 @@
+/**
+ * tests/ui.spec.ts
+ *
+ * Black-box Playwright UI tests for the AI Model Launcher frontend.
+ * Selectors are derived from the actual index.html markup.
+ *
+ * Nav buttons:  #nav-models, #nav-datasets, #nav-list, #nav-schedules, #nav-pipeline
+ * Views:        #view-models, #view-datasets, #view-list, #view-schedules, #view-pipeline, #view-job
+ * Sidebar:      #sidebar, #btn-collapse
+ */
+
+import { test, expect, Page } from '@playwright/test';
+
+// ── Navigation helper ─────────────────────────────────────────────────────────
+
+type NavKey = 'models' | 'datasets' | 'list' | 'schedules' | 'pipeline';
+
+const NAV_BUTTON: Record<NavKey, string> = {
+  models:    '#nav-models',
+  datasets:  '#nav-datasets',
+  list:      '#nav-list',
+  schedules: '#nav-schedules',
+  pipeline:  '#nav-pipeline',
+};
+
+const VIEW_ID: Record<NavKey, string> = {
+  models:    '#view-models',
+  datasets:  '#view-datasets',
+  list:      '#view-list',
+  schedules: '#view-schedules',
+  pipeline:  '#view-pipeline',
+};
+
+async function goTo(page: Page, view: NavKey) {
+  await page.click(NAV_BUTTON[view]);
+  // showView() toggles the .active class synchronously via JS
+  await page.waitForFunction(
+    (id) => document.querySelector(id)?.classList.contains('active'),
+    VIEW_ID[view],
+    { timeout: 5000 },
+  );
+  await page.waitForLoadState('networkidle');
+}
+
+function trackErrors(page: Page): () => string[] {
+  const errors: string[] = [];
+  page.on('pageerror', err => errors.push(err.message));
+  return () => errors;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Smoke suite
+// ─────────────────────────────────────────────────────────────────────────────
+
+test.describe('UI — smoke suite', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.goto('/');
+    await page.waitForLoadState('networkidle');
+  });
+
+  // ── Page load ──────────────────────────────────────────────────────────
+
+  test('app loads without JS errors', async ({ page }) => {
+    const getErrors = trackErrors(page);
+    await page.goto('/');
+    await page.waitForLoadState('networkidle');
+    await page.waitForTimeout(400);
+    expect(getErrors()).toHaveLength(0);
+  });
+
+  test('page title is "AI Model Launcher"', async ({ page }) => {
+    await expect(page).toHaveTitle('AI Model Launcher');
+  });
+
+  test('sidebar is visible on load', async ({ page }) => {
+    await expect(page.locator('#sidebar')).toBeVisible();
+  });
+
+  test('all five nav buttons are present', async ({ page }) => {
+    for (const id of Object.values(NAV_BUTTON)) {
+      await expect(page.locator(id)).toBeAttached();
+    }
+  });
+
+  // ── Models view ────────────────────────────────────────────────────────
+
+  test.describe('Models view', () => {
+    test.beforeEach(async ({ page }) => { await goTo(page, 'models'); });
+
+    test('#view-models gets .active class', async ({ page }) => {
+      await expect(page.locator('#view-models')).toHaveClass(/active/);
+    });
+
+    test('main title shows "Models"', async ({ page }) => {
+      await expect(page.locator('#main-title')).toHaveText('Models');
+    });
+
+    test('Add Model name input is visible', async ({ page }) => {
+      await expect(page.locator('#model-add-name')).toBeVisible();
+    });
+
+    test('Add Model path input is visible', async ({ page }) => {
+      await expect(page.locator('#model-add-path')).toBeVisible();
+    });
+
+    test('"Add Model" button is visible', async ({ page }) => {
+      const btn = page.locator('#view-models .btn-add');
+      await expect(btn).toBeVisible();
+      await expect(btn).toHaveText('Add Model');
+    });
+
+    test('#models-grid container is in the DOM', async ({ page }) => {
+      await expect(page.locator('#models-grid')).toBeAttached();
+    });
+
+    test('no JS errors', async ({ page }) => {
+      const getErrors = trackErrors(page);
+      await page.waitForTimeout(500);
+      expect(getErrors()).toHaveLength(0);
+    });
+  });
+
+  // ── Datasets view ──────────────────────────────────────────────────────
+
+  test.describe('Datasets view', () => {
+    test.beforeEach(async ({ page }) => { await goTo(page, 'datasets'); });
+
+    test('#view-datasets gets .active class', async ({ page }) => {
+      await expect(page.locator('#view-datasets')).toHaveClass(/active/);
+    });
+
+    test('main title shows "Datasets"', async ({ page }) => {
+      await expect(page.locator('#main-title')).toHaveText('Datasets');
+    });
+
+    test('Add Dataset name input is visible', async ({ page }) => {
+      await expect(page.locator('#dataset-add-name')).toBeVisible();
+    });
+
+    test('Add Dataset path input is visible', async ({ page }) => {
+      await expect(page.locator('#dataset-add-path')).toBeVisible();
+    });
+
+    test('"Add Dataset" button is visible', async ({ page }) => {
+      const btn = page.locator('#view-datasets .btn-add');
+      await expect(btn).toBeVisible();
+      await expect(btn).toHaveText('Add Dataset');
+    });
+
+    test('#datasets-grid container is in the DOM', async ({ page }) => {
+      await expect(page.locator('#datasets-grid')).toBeAttached();
+    });
+
+    test('no JS errors', async ({ page }) => {
+      const getErrors = trackErrors(page);
+      await page.waitForTimeout(500);
+      expect(getErrors()).toHaveLength(0);
+    });
+  });
+
+  // ── Job History view ───────────────────────────────────────────────────
+
+  test.describe('Job History view', () => {
+    test.beforeEach(async ({ page }) => { await goTo(page, 'list'); });
+
+    test('#view-list gets .active class', async ({ page }) => {
+      await expect(page.locator('#view-list')).toHaveClass(/active/);
+    });
+
+    test('main title shows "Job History"', async ({ page }) => {
+      await expect(page.locator('#main-title')).toHaveText('Job History');
+    });
+
+    test('#search-input is visible', async ({ page }) => {
+      await expect(page.locator('#search-input')).toBeVisible();
+    });
+
+    test('"+ New Job" button is visible', async ({ page }) => {
+      await expect(page.locator('#view-list .btn-new')).toBeVisible();
+    });
+
+    test('#jobs-tbody is in the DOM', async ({ page }) => {
+      await expect(page.locator('#jobs-tbody')).toBeAttached();
+    });
+
+    test('#jobs-count updates after load', async ({ page }) => {
+      await page.waitForTimeout(600);
+      const text = await page.locator('#jobs-count').innerText();
+      // Should show a count like "0 jobs" or "5 jobs", not the default "—"
+      expect(text).toMatch(/job/i);
+    });
+
+    test('no JS errors', async ({ page }) => {
+      const getErrors = trackErrors(page);
+      await page.waitForTimeout(500);
+      expect(getErrors()).toHaveLength(0);
+    });
+  });
+
+  // ── Schedules view ─────────────────────────────────────────────────────
+
+  test.describe('Schedules view', () => {
+    test.beforeEach(async ({ page }) => { await goTo(page, 'schedules'); });
+
+    test('#view-schedules gets .active class', async ({ page }) => {
+      await expect(page.locator('#view-schedules')).toHaveClass(/active/);
+    });
+
+    test('main title shows "Schedules"', async ({ page }) => {
+      await expect(page.locator('#main-title')).toHaveText('Schedules');
+    });
+
+    test('Create DAG form selects are present', async ({ page }) => {
+      await expect(page.locator('#sched-model-sel')).toBeAttached();
+      await expect(page.locator('#sched-dataset-sel')).toBeAttached();
+      await expect(page.locator('#sched-ist-hour')).toBeAttached();
+      await expect(page.locator('#sched-ist-minute')).toBeAttached();
+      await expect(page.locator('#sched-ist-ampm')).toBeAttached();
+    });
+
+    test('#dag-list renders content or error (never blank)', async ({ page }) => {
+      // Wait for Airflow fetch to finish (success or timeout)
+      await page.waitForTimeout(2000);
+      const dagList = page.locator('#dag-list');
+      await expect(dagList).toBeAttached();
+      const text = await dagList.innerText();
+      expect(text.trim().length).toBeGreaterThan(0);
+    });
+
+    test('Refresh button is visible', async ({ page }) => {
+      await expect(page.locator('#view-schedules .btn-refresh-sm').first()).toBeVisible();
+    });
+
+    test('cron preview element is present', async ({ page }) => {
+      await expect(page.locator('#sched-cron-preview')).toBeAttached();
+    });
+
+    test('no JS errors', async ({ page }) => {
+      const getErrors = trackErrors(page);
+      await page.waitForTimeout(1500);
+      expect(getErrors()).toHaveLength(0);
+    });
+  });
+
+  // ── Schedule Log view ──────────────────────────────────────────────────
+
+  test.describe('Schedule Log view', () => {
+    test.beforeEach(async ({ page }) => { await goTo(page, 'pipeline'); });
+
+    test('#view-pipeline gets .active class', async ({ page }) => {
+      await expect(page.locator('#view-pipeline')).toHaveClass(/active/);
+    });
+
+    test('main title shows "Schedule Log"', async ({ page }) => {
+      await expect(page.locator('#main-title')).toHaveText('Schedule Log');
+    });
+
+    test('subtitle mentions launcher_pipeline', async ({ page }) => {
+      await expect(page.locator('.ph-toolbar-subtitle')).toContainText('launcher_pipeline');
+    });
+
+    test('stat strip container is in the DOM', async ({ page }) => {
+      await expect(page.locator('#ph-stat-strip')).toBeAttached();
+    });
+
+    test('run history table body is in the DOM', async ({ page }) => {
+      await expect(page.locator('#ph-hist-tbody')).toBeAttached();
+    });
+
+    test('accuracy chart canvas is present', async ({ page }) => {
+      await expect(page.locator('#ph-acc-chart')).toBeAttached();
+    });
+
+    test('history table has content after load (rows or empty-state)', async ({ page }) => {
+      await page.waitForTimeout(1500);
+      const text = await page.locator('#ph-hist-tbody').innerText();
+      expect(text.trim().length).toBeGreaterThan(0);
+    });
+
+    test('no JS errors', async ({ page }) => {
+      const getErrors = trackErrors(page);
+      await page.waitForTimeout(1500);
+      expect(getErrors()).toHaveLength(0);
+    });
+  });
+
+  // ── New Job view (via "+ New Job" button) ──────────────────────────────
+
+  test.describe('New Job view', () => {
+    test.beforeEach(async ({ page }) => {
+      await goTo(page, 'list');
+      await page.click('#view-list .btn-new');
+      await page.waitForFunction(
+        () => document.querySelector('#view-job')?.classList.contains('active'),
+        { timeout: 5000 },
+      );
+      await page.waitForLoadState('networkidle');
+    });
+
+    test('#view-job gets .active class', async ({ page }) => {
+      await expect(page.locator('#view-job')).toHaveClass(/active/);
+    });
+
+    test('main title shows "New Job"', async ({ page }) => {
+      await expect(page.locator('#main-title')).toHaveText('New Job');
+    });
+
+    test('model select trigger is visible', async ({ page }) => {
+      await expect(page.locator('#model-trigger')).toBeVisible();
+    });
+
+    test('dataset select trigger is present', async ({ page }) => {
+      await expect(page.locator('#dataset-trigger')).toBeAttached();
+    });
+
+    test('#btn-train is visible and labelled "Train"', async ({ page }) => {
+      await expect(page.locator('#btn-train')).toBeVisible();
+      await expect(page.locator('#btn-train')).toHaveText('Train');
+    });
+
+    test('#btn-run is visible and labelled "Run"', async ({ page }) => {
+      await expect(page.locator('#btn-run')).toBeVisible();
+      await expect(page.locator('#btn-run')).toHaveText('Run');
+    });
+
+    test('#btn-pipeline is visible', async ({ page }) => {
+      await expect(page.locator('#btn-pipeline')).toBeVisible();
+    });
+
+    test('#extra-args input is visible', async ({ page }) => {
+      await expect(page.locator('#extra-args')).toBeVisible();
+    });
+
+    test('#log-box is visible', async ({ page }) => {
+      await expect(page.locator('#log-box')).toBeVisible();
+    });
+
+    test('Train and Run are disabled before a model is selected', async ({ page }) => {
+      await expect(page.locator('#btn-train')).toBeDisabled();
+      await expect(page.locator('#btn-run')).toBeDisabled();
+    });
+
+    test('no JS errors', async ({ page }) => {
+      const getErrors = trackErrors(page);
+      await page.waitForTimeout(500);
+      expect(getErrors()).toHaveLength(0);
+    });
+  });
+});
+
+// ── Sidebar collapse ──────────────────────────────────────────────────────────
+
+test.describe('Sidebar collapse', () => {
+  test('#btn-collapse toggles .collapsed on #sidebar', async ({ page }) => {
+    await page.goto('/');
+    await page.waitForLoadState('networkidle');
+
+    const sidebar = page.locator('#sidebar');
+    const btn     = page.locator('#btn-collapse');
+    await expect(btn).toBeVisible();
+
+    const before = await sidebar.evaluate(el => el.classList.contains('collapsed'));
+    await btn.click();
+    await page.waitForTimeout(250); // CSS transition
+    const after = await sidebar.evaluate(el => el.classList.contains('collapsed'));
+
+    expect(before).not.toBe(after);
+  });
+
+  test('nav labels get opacity:0 style when collapsed', async ({ page }) => {
+    await page.goto('/');
+    await page.waitForLoadState('networkidle');
+
+    // Ensure collapsed
+    const sidebar = page.locator('#sidebar');
+    const isCollapsed = await sidebar.evaluate(el => el.classList.contains('collapsed'));
+    if (!isCollapsed) {
+      await page.locator('#btn-collapse').click();
+      await page.waitForTimeout(250);
+    }
+    await expect(sidebar).toHaveClass(/collapsed/);
+    // CSS rule .sidebar.collapsed .nav-label { opacity:0 } — verify via computed style
+    const opacity = await page.locator('#nav-models .nav-label').evaluate(
+      el => getComputedStyle(el).opacity,
+    );
+    expect(parseFloat(opacity)).toBeLessThanOrEqual(0);
+  });
+});
+
+// ── Dataset add interaction ───────────────────────────────────────────────────
+
+test.describe('Dataset add flow', () => {
+  test('name and path fields accept input', async ({ page }) => {
+    await page.goto('/');
+    await page.waitForLoadState('networkidle');
+    await page.click('#nav-datasets');
+    await page.waitForFunction(
+      () => document.querySelector('#view-datasets')?.classList.contains('active'),
+    );
+
+    await page.fill('#dataset-add-name', '__playwright_ds');
+    await expect(page.locator('#dataset-add-name')).toHaveValue('__playwright_ds');
+
+    await page.fill('#dataset-add-path', '');
+    await expect(page.locator('#dataset-add-path')).toHaveValue('');
+  });
+
+  test('submitting empty name shows error toast', async ({ page }) => {
+    await page.goto('/');
+    await page.waitForLoadState('networkidle');
+    await page.click('#nav-datasets');
+    await page.waitForFunction(
+      () => document.querySelector('#view-datasets')?.classList.contains('active'),
+    );
+
+    // Make sure name is empty
+    await page.fill('#dataset-add-name', '');
+    await page.click('#view-datasets .btn-add');
+    await page.waitForTimeout(300);
+
+    await expect(page.locator('#toast')).toHaveClass(/show/);
+    await expect(page.locator('#toast')).toHaveClass(/error/);
+  });
+});
+
+// ── Job history search ────────────────────────────────────────────────────────
+
+test.describe('Job history search', () => {
+  test('search returns empty state for nonsense query', async ({ page }) => {
+    await page.goto('/');
+    await page.waitForLoadState('networkidle');
+    await page.click('#nav-list');
+    await page.waitForFunction(
+      () => document.querySelector('#view-list')?.classList.contains('active'),
+    );
+
+    await page.fill('#search-input', 'zzz_nonexistent_xyz');
+    await page.waitForTimeout(600); // 300ms debounce + render
+
+    const tbody     = page.locator('#jobs-tbody');
+    const text      = await tbody.innerText();
+    const clickable = await page.locator('#jobs-tbody tr[onclick]').count();
+    expect(text.toLowerCase().includes('no jobs') || clickable === 0).toBe(true);
+  });
+
+  test('clearing search restores #jobs-count text', async ({ page }) => {
+    await page.goto('/');
+    await page.waitForLoadState('networkidle');
+    await page.click('#nav-list');
+    await page.waitForFunction(
+      () => document.querySelector('#view-list')?.classList.contains('active'),
+    );
+
+    await page.fill('#search-input', 'zzz_nothing');
+    await page.waitForTimeout(400);
+    await page.fill('#search-input', '');
+    await page.waitForTimeout(400);
+
+    const text = await page.locator('#jobs-count').innerText();
+    expect(text).toMatch(/job/i);
+  });
+});
+
+// ── Clock and footer ──────────────────────────────────────────────────────────
+
+test.describe('Clock and footer', () => {
+  test('clock shows HH:MM:SS after 1.5s', async ({ page }) => {
+    await page.goto('/');
+    await page.waitForLoadState('networkidle');
+    await page.waitForTimeout(1500);
+    await expect(page.locator('#clock')).toHaveText(/\d{2}:\d{2}:\d{2}/);
+  });
+
+  test('footer shows "port 5557"', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.locator('.main-footer')).toContainText('5557');
+  });
+
+  test('status pip and label are present', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.locator('#pip')).toBeAttached();
+    await expect(page.locator('#status-label')).toBeAttached();
+  });
+});
