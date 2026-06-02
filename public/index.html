@@ -1514,6 +1514,26 @@ async function refreshRequirements(){
   }
 }
 
+function applyValidatedModelDetails(data){
+  const cfg=data?.config||{};
+  modelValid=!!data?.valid;
+  document.getElementById("model-name").textContent=cfg.name||"—";
+  document.getElementById("info-train").textContent=cfg.train_script||"—";
+  document.getElementById("info-run").textContent=cfg.run_script||"—";
+  document.getElementById("info-dparam").textContent=cfg.dataset_param||"—";
+  document.getElementById("info-estimators").textContent=(cfg.available_estimators||[]).join(", ")||"—";
+  if(data?.valid){
+    document.getElementById("model-hint").className="path-hint ok show";
+    document.getElementById("model-hint").textContent=`Loaded: ${cfg.name}`;
+    document.getElementById("model-info").classList.add("show");
+    renderRequirements(data);
+  }else{
+    document.getElementById("model-hint").className="path-hint err show";
+    document.getElementById("model-hint").textContent=data?.error||"Invalid model";
+    document.getElementById("model-info").classList.remove("show");
+  }
+}
+
 async function onModelSelected(v){
   const id=parseInt(v);
   selectedModelId=id||null; modelValid=false; modelPreflightOk=true; selectedDatasetId=null;
@@ -1529,20 +1549,8 @@ async function onModelSelected(v){
   if(m){
     try{
       const d=await fetch(`${BACKEND}/api/validate?modelPath=${encodeURIComponent(m.path)}`).then(r=>r.json());
-      const hint=document.getElementById("model-hint");
-      if(d.valid){
-        modelValid=true;hint.className="path-hint ok show";hint.textContent=`Loaded: ${d.config.name}`;
-        document.getElementById("model-name").textContent=d.config.name;
-        document.getElementById("info-train").textContent=d.config.train_script||"—";
-        document.getElementById("info-run").textContent=d.config.run_script||"—";
-        document.getElementById("info-dparam").textContent=d.config.dataset_param||"—";
-        document.getElementById("info-estimators").textContent=(d.config.available_estimators||[]).join(", ")||"—";
-        document.getElementById("model-info").classList.add("show");
-        modelSel.setValid(true);
-        renderRequirements(d);
-      } else {
-        hint.className="path-hint err show";hint.textContent=d.error||"Invalid model";
-      }
+      applyValidatedModelDetails(d);
+      if(d.valid) modelSel.setValid(true);
     }catch{ document.getElementById("model-hint").className="path-hint err show";document.getElementById("model-hint").textContent="Could not reach backend" }
   }
   const datasets=await fetch(`${BACKEND}/api/datasets`).then(r=>r.json());
@@ -1705,19 +1713,38 @@ function resetNewJob(){
 }
 async function loadJobDetail(jobId){
   try{
-    const [job,logRes]=await Promise.all([
+    const [job,logRes,models]=await Promise.all([
       fetch(`${BACKEND}/api/jobs/${jobId}`).then(r=>r.json()),
       fetch(`${BACKEND}/api/jobs/${jobId}/log`).then(r=>r.json()),
+      fetch(`${BACKEND}/api/models`).then(r=>r.json()).catch(()=>[]),
     ]);
-    modelSel.setItems([],job.model_name||"—"); modelSel.setLabelText(job.model_name||"—");
+    const matchingModel=(Array.isArray(models)?models:[]).find(m=>m.path===job.model_path||m.name===job.model_name);
+    const displayModelName=matchingModel?.name||job.model_name||"—";
+    modelSel.setItems([],displayModelName); modelSel.setLabelText(displayModelName);
     datasetSel.setItems([],job.dataset||"—"); datasetSel.setLabelText(job.dataset||"—");
     document.getElementById('extra-args').value=job.extra_args||'';
-    document.getElementById('model-name').textContent=job.model_name||'—';
-    if(job.train_script||job.run_script){
+    document.getElementById('model-name').textContent=displayModelName;
+    if(job.model_path){
+      try{
+        const validation=await fetch(`${BACKEND}/api/validate?modelPath=${encodeURIComponent(job.model_path)}`).then(r=>r.json());
+        applyValidatedModelDetails(validation);
+        if(validation?.valid&&validation?.config?.name){
+          modelSel.setLabelText(validation.config.name);
+        }
+      }catch(_){
+        if(job.train_script||job.run_script){
+          document.getElementById('info-train').textContent=job.train_script||'—';
+          document.getElementById('info-run').textContent=job.run_script||'—';
+          document.getElementById('info-dparam').textContent=job.dataset_param||'—';
+          document.getElementById('info-estimators').textContent='—';
+          document.getElementById('model-info').classList.add('show');
+        }
+      }
+    }else if(job.train_script||job.run_script){
       document.getElementById('info-train').textContent=job.train_script||'—';
       document.getElementById('info-run').textContent=job.run_script||'—';
       document.getElementById('info-dparam').textContent=job.dataset_param||'—';
-      document.getElementById('info-estimators').textContent=job.model_name||'—';
+      document.getElementById('info-estimators').textContent='—';
       document.getElementById('model-info').classList.add('show');
     }
     const statusEl=document.getElementById('metric-status');
