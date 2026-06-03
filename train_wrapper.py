@@ -11,6 +11,16 @@ import pandas as pd
 sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
 
 
+def dataset_columns(path: str | None) -> list[str]:
+    if not path:
+        return []
+    data_path = Path(path)
+    if data_path.suffix.lower() == ".parquet":
+        import pyarrow.parquet as pq
+        return pq.read_schema(data_path).names
+    return list(pd.read_csv(data_path, nrows=0).columns)
+
+
 def comma_list(value: str | None) -> list[str]:
     if not value:
         return []
@@ -26,7 +36,7 @@ def infer_target_col(csv_path: str | None, explicit: str | None) -> str:
         return explicit
     if not csv_path:
         raise ValueError("Training a tabular model requires --dataset_path and --target_col.")
-    columns = list(pd.read_csv(csv_path, nrows=0).columns)
+    columns = dataset_columns(csv_path)
     if "units_sold" in columns and any(col in columns for col in ["item_id", "store_id", "d"]):
         return "units_sold"
     for candidate in ["target", "units_sold", "sales"]:
@@ -40,7 +50,7 @@ def infer_target_col(csv_path: str | None, explicit: str | None) -> str:
 def infer_date_col(csv_path: str | None, explicit: str | None) -> str | None:
     if explicit or not csv_path:
         return explicit
-    columns = list(pd.read_csv(csv_path, nrows=0).columns)
+    columns = dataset_columns(csv_path)
     for candidate in ["date", "timestamp", "datetime", "time"]:
         if candidate in columns:
             return candidate
@@ -78,6 +88,27 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def resolve_active_bundle(dataset: str, runtime_dir: Path) -> Path | None:
+    dataset_dir = safe_dataset_dir_name(dataset)
+    finetuned_dir = runtime_dir / "experiments" / "finetuned" / dataset_dir
+    active_meta_path = finetuned_dir / "active_model.json"
+    if active_meta_path.exists():
+        try:
+            import json
+            meta = json.loads(active_meta_path.read_text(encoding="utf-8"))
+            bundle_path_str = meta.get("active_bundle_path", "")
+            if bundle_path_str:
+                bundle_path = Path(bundle_path_str)
+                if bundle_path.exists():
+                    return bundle_path
+        except Exception:
+            pass
+    candidate = finetuned_dir / "model_bundle.joblib"
+    if candidate.exists():
+        return candidate
+    return None
+
+
 def main() -> None:
     args = parse_args()
     script_dir = Path(__file__).resolve().parent
@@ -89,6 +120,11 @@ def main() -> None:
     output_dir = runtime_dir / "experiments" / "finetuned" / safe_dataset_dir_name(args.dataset)
     target_col = infer_target_col(args.dataset_path, args.target_col)
     date_col = infer_date_col(args.dataset_path, args.date_col)
+
+    active_bundle = resolve_active_bundle(args.dataset, runtime_dir)
+    if active_bundle and active_bundle.exists():
+        print(f"[train] Found active finetuned bundle, continuing from: {active_bundle}")
+        args.model = str(active_bundle)
 
     if args.model and Path(args.model).suffix.lower() in {".pkl", ".joblib"}:
         cmd = [
@@ -105,6 +141,8 @@ def main() -> None:
             str(output_dir),
             "--validation-fraction",
             str(args.validation_fraction),
+            "--dataset-name",
+            args.dataset,
         ]
         optional_pairs = [
             ("--date-col", date_col),
@@ -147,6 +185,8 @@ def main() -> None:
             str(args.learning_rate),
             "--random-state",
             str(args.random_state),
+            "--dataset-name",
+            args.dataset,
         ]
         optional_pairs = [
             ("--date-col", date_col),

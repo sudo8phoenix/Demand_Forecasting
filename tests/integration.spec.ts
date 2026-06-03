@@ -3,22 +3,37 @@
  *
  * Three end-to-end integration tests for the AI Model Launcher.
  *
- * Environment constants confirmed before writing:
- *   - Chronos-2: modelId=5, path C:\Users\alfre\chronos-2
- *   - australian_electricity_demand: datasetId=4, path ...dags/australian_electricity_demand.csv
- *   - A run job with --num_samples 1 --num_series 2 completes in ~47s
- *   - MinIO does not need to be up
- *   - Mock Airflow runs on port 9099
- *   - Playwright default test timeout is 30s — overridden per-test below
+ * Runtime fixtures are resolved from repo-local defaults or TEST_MODEL_PATH /
+ * TEST_DATASET_PATH overrides before the suite runs.
  */
 
 import { test, expect } from "@playwright/test";
 import { post, get, del } from "./helpers";
+import { resolveLauncherFixtures } from "./runtime-fixtures";
 
-const MODEL_ID   = 5;
-const DATASET_ID = 4;
+let MODEL_ID   = 0;
+let DATASET_ID = 0;
 const POLL_MS    = 8_000;
 const JOB_CEIL   = 90_000; // 90s — nearly double the observed 47s, covers variance
+let FIXTURE_MODEL_NAME = "Chronos-2";
+let FIXTURE_DATASET_NAME = "australian_electricity_demand";
+let skipReason = "";
+
+test.beforeAll(async () => {
+  const resolved = await resolveLauncherFixtures();
+  if (!resolved.fixtures) {
+    skipReason = resolved.reason || "Required test fixtures are unavailable";
+    return;
+  }
+  MODEL_ID = resolved.fixtures.modelId;
+  DATASET_ID = resolved.fixtures.datasetId;
+  FIXTURE_MODEL_NAME = resolved.fixtures.modelName;
+  FIXTURE_DATASET_NAME = resolved.fixtures.datasetName;
+});
+
+test.beforeEach(() => {
+  test.skip(!MODEL_ID || !DATASET_ID, skipReason || "Required test fixtures are unavailable");
+});
 
 async function waitForJob(jobId: number): Promise<Record<string, unknown>> {
   const deadline = Date.now() + JOB_CEIL;
@@ -138,8 +153,8 @@ test("accuracy write: server derives accuracypercentage from smape correctly and
 
   // Write with accuracy omitted — server must derive it
   const writeRes = await post("/api/accuracy", {
-    model_name:   "Chronos-2",
-    dataset_name: "australian_electricity_demand",
+    model_name:   FIXTURE_MODEL_NAME,
+    dataset_name: FIXTURE_DATASET_NAME,
     smape,
     rmse:         null,
     accuracy:     null,

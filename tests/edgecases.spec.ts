@@ -5,23 +5,38 @@
  * These tests target edge cases, boundary conditions, and failure paths
  * that the core integration suite does not cover.
  *
- * Environment assumptions (same as launcher.spec.ts):
- *   - Chronos-2: modelId=5, path C:\Users\alfre\chronos-2
- *   - australian_electricity_demand: datasetId=4
- *   - MinIO is NOT up — server must handle this gracefully
- *   - Mock Airflow on port 9099
+ * Runtime fixtures are resolved from repo-local defaults or TEST_MODEL_PATH /
+ * TEST_DATASET_PATH overrides before the suite runs.
  */
 
 import { test, expect } from "@playwright/test";
 import * as fs from "fs";
 import * as path from "path";
 import { post, get, del } from "./helpers";
+import { resolveLauncherFixtures } from "./runtime-fixtures";
 
-const MODEL_ID      = 5;
-const DATASET_ID    = 4;
+let MODEL_ID        = 0;
+let DATASET_ID      = 0;
 const POLL_MS       = 8_000;
 const JOB_CEIL      = 90_000;
 const SHORT_TIMEOUT = 15_000; // for tests that don't run real jobs
+let MODEL_PATH = "";
+let skipReason = "";
+
+test.beforeAll(async () => {
+  const resolved = await resolveLauncherFixtures();
+  if (!resolved.fixtures) {
+    skipReason = resolved.reason || "Required test fixtures are unavailable";
+    return;
+  }
+  MODEL_ID = resolved.fixtures.modelId;
+  DATASET_ID = resolved.fixtures.datasetId;
+  MODEL_PATH = resolved.fixtures.modelPath;
+});
+
+test.beforeEach(() => {
+  test.skip(!MODEL_ID || !DATASET_ID, skipReason || "Required test fixtures are unavailable");
+});
 
 async function waitForJob(jobId: number): Promise<Record<string, unknown>> {
   const deadline = Date.now() + JOB_CEIL;
@@ -156,7 +171,7 @@ test("job lifecycle: log endpoint returns partial content while job is running",
 //       full, wrong output path), the next inference job silently loads the
 //       previous checkpoint with no error.
 test("job lifecycle: train job writes a checkpoint file to the model directory", async () => {
-  const modelDir = "C:\\Users\\alfre\\chronos-2";  // must match server MODEL_PATH for modelId=5
+  const modelDir = MODEL_PATH;
 
   const startRes = await post("/api/train", {
     modelId:   MODEL_ID,

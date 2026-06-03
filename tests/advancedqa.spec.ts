@@ -5,12 +5,8 @@
  * Written against the live server.js source — every assertion is grounded
  * in the actual implementation, not assumed behaviour.
  *
- * Environment assumptions (same as edge-cases.spec.ts):
- *   - Chronos-2:                       modelId=5, path C:\Users\alfre\chronos-2
- *   - australian_electricity_demand:   datasetId=4
- *   - MinIO is NOT running — server must handle gracefully
- *   - Mock Airflow on port 9099
- *   - Test DB isolated at tests/test.db
+ * Runtime fixtures are resolved from repo-local defaults or TEST_MODEL_PATH /
+ * TEST_DATASET_PATH overrides before the suite runs.
  *
  * Coverage map (references the QA plan domains):
  *   Domain 1  — Job Lifecycle & Concurrency   → TC-JL-*
@@ -24,14 +20,30 @@
 
 import { test, expect, Page } from "@playwright/test";
 import { post, get, del } from "./helpers";
+import { resolveLauncherFixtures } from "./runtime-fixtures";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
-const MODEL_ID      = 5;
-const DATASET_ID    = 4;
+let MODEL_ID        = 0;
+let DATASET_ID      = 0;
 const JOB_CEIL      = 90_000;   // ms — real job ceiling
 const POLL_MS       = 3_000;
 const SHORT         = 15_000;   // ms — for tests that never spawn a real job
 const MEDIUM        = 45_000;   // ms — for tests that spawn one short job
+let skipReason = "";
+
+test.beforeAll(async () => {
+    const resolved = await resolveLauncherFixtures();
+    if (!resolved.fixtures) {
+        skipReason = resolved.reason || "Required test fixtures are unavailable";
+        return;
+    }
+    MODEL_ID = resolved.fixtures.modelId;
+    DATASET_ID = resolved.fixtures.datasetId;
+});
+
+test.beforeEach(() => {
+    test.skip(!MODEL_ID || !DATASET_ID, skipReason || "Required test fixtures are unavailable");
+});
 
 // Fake job IDs used for direct accuracy inserts.
 // The /api/accuracy endpoint filters job_id < 90000 from the main view,

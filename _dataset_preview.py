@@ -2,7 +2,7 @@
 _dataset_preview.py — Universal dataset preview helper.
 Usage: python _dataset_preview.py <name> <path> <limit>
 If path is empty, treats name as a GluonTS built-in.
-If path is a CSV or JSON, loads it directly.
+If path is a CSV, JSON, or Parquet file, loads it directly.
 """
 import sys
 import json
@@ -63,6 +63,18 @@ def preview_json(path, limit):
         return {"columns": ["key", "value"], "rows": rows, "total": len(data), "note": "JSON object"}
     return {"columns": [], "rows": [], "total": 0, "note": "Unrecognised JSON structure"}
 
+def preview_parquet(path, limit):
+    import pandas as pd
+    df = pd.read_parquet(path)
+    total = len(df)
+    rows = df.head(limit).astype(object).where(pd.notna(df.head(limit)), None).to_dict(orient="records")
+    return {
+        "columns": list(df.columns),
+        "rows": rows,
+        "total": total,
+        "note": f"Parquet file — {total} rows",
+    }
+
 if __name__ == "__main__":
     name  = sys.argv[1] if len(sys.argv) > 1 else ""
     dpath = sys.argv[2] if len(sys.argv) > 2 else ""
@@ -74,6 +86,8 @@ if __name__ == "__main__":
                 result = preview_csv(dpath, limit)
             elif dpath.endswith(".json"):
                 result = preview_json(dpath, limit)
+            elif dpath.endswith(".parquet"):
+                result = preview_parquet(dpath, limit)
             else:
                 # Try CSV as fallback
                 result = preview_csv(dpath, limit)

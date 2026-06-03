@@ -15,20 +15,21 @@
 
 import { test, expect } from "@playwright/test";
 import { post, get, del } from "./helpers";
+import { resolveLauncherFixtures } from "./runtime-fixtures";
 
-const MODEL_ID   = 5;
-const DATASET_ID = 4;
+let MODEL_ID     = 0;
+let DATASET_ID   = 0;
 const POLL_MS    = 8_000;
 const JOB_CEIL   = 90_000;
 const SHORT      = 15_000;
+let MODEL_PATH = "";
+let skipReason = "";
 
 import * as Minio from "minio";
 
-// At the top of minio-and-negative.spec.ts, before the minioClient instantiation
 import * as dotenv from "dotenv";
 import * as path from "path";
 dotenv.config({ path: path.resolve(__dirname, "../.env") });
-console.log("MINIO_ACCESS_KEY loaded as:", process.env.MINIO_ACCESS_KEY);
 
 const minioClient = new Minio.Client({
     endPoint:  process.env.MINIO_ENDPOINT  ?? "localhost",
@@ -41,18 +42,32 @@ const minioClient = new Minio.Client({
 const BUCKETS = { models: "models", datasets: "datasets", logs: "logs", outputs: "outputs" };
 
 test.beforeAll(async () => {
-  for (const bucket of Object.values(BUCKETS)) {
-    const objects = await new Promise<string[]>((resolve, reject) => {
-      const items: string[] = [];
-      const stream = minioClient.listObjects(bucket, "", true);
-      stream.on("data", obj => items.push(obj.name));
-      stream.on("end", () => resolve(items));
-      stream.on("error", reject);
-    });
-    for (const obj of objects) {
-      await minioClient.removeObject(bucket, obj).catch(() => {});
-    }
+  const resolved = await resolveLauncherFixtures();
+  if (!resolved.fixtures) {
+    skipReason = resolved.reason || "Required test fixtures are unavailable";
+    return;
   }
+  MODEL_ID = resolved.fixtures.modelId;
+  DATASET_ID = resolved.fixtures.datasetId;
+  MODEL_PATH = resolved.fixtures.modelPath;
+  try {
+    for (const bucket of Object.values(BUCKETS)) {
+      const objects = await new Promise<string[]>((resolve, reject) => {
+        const items: string[] = [];
+        const stream = minioClient.listObjects(bucket, "", true);
+        stream.on("data", obj => items.push(obj.name));
+        stream.on("end", () => resolve(items));
+        stream.on("error", reject);
+      });
+      for (const obj of objects) {
+        await minioClient.removeObject(bucket, obj).catch(() => {});
+      }
+    }
+  } catch (_) {}
+});
+
+test.beforeEach(() => {
+  test.skip(!MODEL_ID || !DATASET_ID, skipReason || "Required test fixtures are unavailable");
 });
 
 async function waitForJob(jobId: number): Promise<Record<string, unknown>> {
@@ -605,7 +620,7 @@ test("minio H1: log content is preserved in MinIO and readable after local file 
 //       If that silently fails, syncModelFromMinio() on the next job start
 //       pulls stale weights with no error anywhere.
 test("minio H2: model registration uploads files to MinIO models bucket", async () => {
-  const modelPath = process.env.CHRONOS_MODEL_PATH ?? "C:\\Users\\alfre\\chronos-2";
+  const modelPath = MODEL_PATH;
   const modelName = `minio_reg_test_${Date.now()}`;
   const folderName = modelName.toLowerCase().replace(/\s+/g, "-");
 

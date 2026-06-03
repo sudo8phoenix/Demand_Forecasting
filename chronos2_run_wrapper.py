@@ -161,23 +161,34 @@ def main():
     if agg_metrics and "sMAPE" in agg_metrics:
         smape_pct = float(agg_metrics["sMAPE"] * 100)
         rmse_val = agg_metrics.get("RMSE")
-        accuracy = max(0.0, min(100.0, 100.0 - smape_pct))
+        # Compute WAPE from raw actuals vs median forecast
+        # WAPE = sum(|actual - forecast|) / sum(|actual|)   [0-1 fraction]
+        try:
+            all_actuals = np.concatenate([np.asarray(entry["target"][-prediction_length:], dtype=float)
+                                           for entry in test_list])
+            all_preds = np.concatenate([np.asarray(fc["predictions" if "predictions" in fc.columns else "0.5"].values, dtype=float)
+                                         for fc in forecasts])
+            wape_val = float(np.abs(all_actuals - all_preds).sum() /
+                             max(np.abs(all_actuals).sum(), 1e-9))
+        except Exception:
+            wape_val = None
         metrics_row = {
             "rows": sum(len(ts) for ts in tss),
             "series_count": len(tss),
             "rmse": rmse_val,
             "smape": smape_pct,
-            "accuracy": round(accuracy, 2),
+            "wape": round(wape_val, 6) if wape_val is not None else None,
             "model": "chronos2",
             "prediction_length": prediction_length,
         }
         metrics_path = out_dir / "metrics.csv"
         pd.DataFrame([metrics_row]).to_csv(metrics_path, index=False)
         print(f"Metrics: {metrics_path}", flush=True)
-        print(f"[SMAPE] {smape_pct:.4f}", flush=True)
+        if wape_val is not None:
+            print(f"[WAPE]     {wape_val:.6f}", flush=True)
+        print(f"[SMAPE]    {smape_pct:.4f}", flush=True)
         if rmse_val is not None:
-            print(f"[RMSE] {rmse_val:.4f}", flush=True)
-        print(f"[ACCURACY] {accuracy:.2f}", flush=True)
+            print(f"[RMSE]     {rmse_val:.4f}", flush=True)
     else:
         print("[SMAPE] unavailable", flush=True)
 

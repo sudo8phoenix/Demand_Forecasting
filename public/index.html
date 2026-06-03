@@ -637,9 +637,12 @@
             <div class="add-field">
               <span class="add-field-label">Path (optional)</span>
               <input class="add-input" id="dataset-add-path" placeholder="Leave blank for GluonTS built-ins" style="flex:1"/>
-              <button type="button" class="btn-add" style="background:transparent;border-color:var(--border-hi);color:var(--text-muted)" onclick="document.getElementById('dataset-folder-picker').click()">📁 Browse</button>
+              <button type="button" class="btn-add" style="background:transparent;border-color:var(--border-hi);color:var(--text-muted)" onclick="document.getElementById('dataset-folder-picker').click()">📁 Folder</button>
+              <button type="button" class="btn-add" style="background:transparent;border-color:var(--border-hi);color:var(--text-muted)" onclick="document.getElementById('dataset-file-picker').click()">⬆ File</button>
               <input type="file" id="dataset-folder-picker" webkitdirectory style="display:none"/>
+              <input type="file" id="dataset-file-picker" accept=".csv,.json,.parquet,.txt,.tsv" style="display:none"/>
             </div>
+            <div id="dataset-upload-status" style="font-size:0.85em;color:var(--text-muted);display:none"></div>
             <button class="btn-add" onclick="addDataset()">Add Dataset</button>
           </div>
         </div>
@@ -697,6 +700,26 @@
               <div class="field-label">Extra args (optional)</div>
               <input class="extras-input" id="extra-args" type="text" placeholder="--num_samples 20 --context_length 48"/>
             </div>
+            <div class="extras-row" id="m5-hyperparams-row" style="display:none; flex-wrap: wrap; gap: 10px;">
+              <div class="field-label" style="width: 100%;">M5 Hyperparameters (LightGBM / HGB)</div>
+              
+              <div style="flex: 1; min-width: 120px;">
+                <div class="field-label" style="font-size: 10px;">Learning Rate</div>
+                <input class="extras-input" id="m5-lr" type="number" step="0.001" placeholder="e.g. 0.035" />
+              </div>
+              <div style="flex: 1; min-width: 120px;">
+                <div class="field-label" style="font-size: 10px;">N-Estimators</div>
+                <input class="extras-input" id="m5-nest" type="number" step="1" placeholder="e.g. 900" />
+              </div>
+              <div style="flex: 1; min-width: 120px;">
+                <div class="field-label" style="font-size: 10px;">Num Leaves</div>
+                <input class="extras-input" id="m5-leaves" type="number" step="1" placeholder="e.g. 96" />
+              </div>
+              <div style="flex: 1; min-width: 120px;">
+                <div class="field-label" style="font-size: 10px;">Max Depth</div>
+                <input class="extras-input" id="m5-depth" type="number" step="1" placeholder="-1 (unlimited)" />
+              </div>
+            </div>
             <div class="metrics-strip" id="metrics-strip">
               <div class="metric-chip">status: <span id="metric-status">—</span></div>
               <div class="metric-chip">duration: <span id="metric-duration">—</span></div>
@@ -707,6 +730,10 @@
         <div class="actions" id="actions-bar">
           <button class="btn-action btn-train" id="btn-train" disabled>Train</button>
           <button class="btn-action btn-run" id="btn-run" disabled>Run</button>
+          <select id="pipeline-mode" class="extras-input" style="height: 32px; font-size: 11px; width: 130px; align-self: center;">
+            <option value="train">Mode: Train</option>
+            <option value="inference">Mode: Inference</option>
+          </select>
           <button class="btn-action btn-pipeline" id="btn-pipeline" disabled>⬡ Pipeline</button>
           <button class="btn-action btn-cancel" id="btn-cancel" disabled style="display:none">Cancel</button>
         </div>
@@ -823,12 +850,12 @@
             <div class="ph-stat-sub" id="ph-stat-runs-sub"></div>
           </div>
           <div class="ph-stat-card">
-            <div class="ph-stat-label">Best accuracy</div>
+            <div class="ph-stat-label">Best WAPE %</div>
             <div class="ph-stat-value success" id="ph-stat-best">—</div>
             <div class="ph-stat-sub" id="ph-stat-best-sub"></div>
           </div>
           <div class="ph-stat-card">
-            <div class="ph-stat-label">Latest sMAPE</div>
+            <div class="ph-stat-label">Latest SMAPE</div>
             <div class="ph-stat-value warn" id="ph-stat-smape">—</div>
             <div class="ph-stat-sub" id="ph-stat-smape-sub"></div>
           </div>
@@ -843,12 +870,12 @@
             <span class="ph-chart-label">Model Accuracy Chart</span>
             <div style="display:flex;gap:12px;align-items:center">
               <div class="ph-chart-legend" id="ph-chart-legend">
-                <div class="ph-legend-item" id="ph-leg-acc"><div class="ph-legend-dot" style="background:#00e89a"></div>accuracy %</div>
+                <div class="ph-legend-item" id="ph-leg-acc"><div class="ph-legend-dot" style="background:#00e89a"></div>WAPE %</div>
                 <div class="ph-legend-item" id="ph-leg-sma"><div class="ph-legend-dot" style="background:#ffb347"></div>sMAPE</div>
               </div>
               <div style="display:flex;gap:5px" id="ph-chart-toggle">
-                <button class="ph-tog-btn ph-tog-active-acc" id="ph-tog-acc" onclick="phSetView('acc')">Accuracy</button>
-                <button class="ph-tog-btn" id="ph-tog-sma" onclick="phSetView('sma')">sMAPE</button>
+                <button class="ph-tog-btn ph-tog-active-acc" id="ph-tog-acc" onclick="phSetView('acc')">WAPE %</button>
+                <button class="ph-tog-btn" id="ph-tog-sma" onclick="phSetView('sma')">SMAPE</button>
                 <button class="ph-tog-btn" id="ph-tog-both" onclick="phSetView('both')">Both</button>
               </div>
             </div>
@@ -867,7 +894,7 @@
           <table class="ph-hist-table">
             <thead><tr>
               <th>#</th><th>Model</th><th>Dataset</th><th>Recorded at</th>
-              <th>Accuracy</th><th>sMAPE</th><th>RMSE</th><th>Train job</th><th>Run job</th><th></th>
+              <th>WAPE %</th><th>SMAPE</th><th>RMSE</th><th>Train job</th><th>Run job</th><th></th>
             </tr></thead>
             <tbody id="ph-hist-tbody">
               <tr><td colspan="10"><div class="ph-empty">Loading…</div></td></tr>
@@ -1141,14 +1168,29 @@ document.getElementById("extra-args").addEventListener("input",()=>{
   requirementsTimer=setTimeout(refreshRequirements,300);
 });
 
+function isM5BundleDataset(dataset){
+  if(!dataset) return false;
+  if(dataset.m5===true) return true;
+  if(dataset.name==="m5_bundle") return true;
+  if(!dataset.path) return false;
+  const normalized=String(dataset.path).replace(/\\/g,'/');
+  const leaf=normalized.split('/').filter(Boolean).pop();
+  return leaf==="m5_bundle";
+}
+
 // ── button state ──────────────────────────────────────────────────────────────
 function syncButtons(){
   const t=document.getElementById("btn-train"),r=document.getElementById("btn-run"),c=document.getElementById("btn-cancel"),p=document.getElementById("btn-pipeline");
   const isNew=viewingJobId===null,isRunning=viewingJobId!==null&&pollerHandle!==null;
+  const selectedDataset=datasetsCache.find(d=>String(d.id)===String(selectedDatasetId));
+  const isM5Bundle=isM5BundleDataset(selectedDataset);
   const canStart=modelValid&&modelPreflightOk;
-  if(isNew){t.style.display="";r.style.display="";c.style.display="none";t.disabled=!canStart;r.disabled=!canStart;p.disabled=!canStart}
+  const canPipeline=isM5Bundle?!!selectedDatasetId:canStart;
+  if(isNew){t.style.display="";r.style.display="";c.style.display="none";t.disabled=!canStart;r.disabled=!canStart;p.disabled=!canPipeline}
   else if(isRunning){t.style.display="none";r.style.display="none";c.style.display="";c.disabled=false}
   else{t.style.display="none";r.style.display="none";c.style.display="none"}
+  const m5Row = document.getElementById("m5-hyperparams-row");
+  if(m5Row) m5Row.style.display = (isNew && isM5Bundle) ? "flex" : "none";
 }
 
 // ── polling ───────────────────────────────────────────────────────────────────
@@ -1436,7 +1478,40 @@ async function loadDatasets(){
 async function addDataset(){
   const name=document.getElementById("dataset-add-name").value.trim();
   const dpath=document.getElementById("dataset-add-path").value.trim();
+  const folderFiles=document.getElementById("dataset-folder-picker").files;
+  const fileFiles=document.getElementById("dataset-file-picker").files;
+  const hasFolder=folderFiles&&folderFiles.length;
+  const hasFile=fileFiles&&fileFiles.length;
   if(!name){toast("error","Missing name","Enter a dataset name.");return}
+
+  if(hasFolder||hasFile){
+    const files=hasFolder?folderFiles:fileFiles;
+    const status=document.getElementById("dataset-upload-status");
+    status.style.display="block";
+    status.textContent=`Uploading ${files.length} dataset file${files.length!==1?'s':''}...`;
+    const fd=new FormData();
+    fd.append("name",name);
+    fd.append("mode",hasFolder?"folder":"file");
+    for(const f of files){
+      const rel=hasFolder&&f.webkitRelativePath
+        ? f.webkitRelativePath.split('/').slice(1).join('/') || f.name
+        : f.name;
+      fd.append("files",f,rel);
+    }
+    const r=await fetch(`${BACKEND}/api/datasets/upload`,{method:"POST",body:fd});
+    const d=await r.json();
+    status.style.display="none";
+    if(!r.ok){toast("error","Could not upload dataset",d.error);return}
+    document.getElementById("dataset-add-name").value="";
+    document.getElementById("dataset-add-path").value="";
+    document.getElementById("dataset-folder-picker").value="";
+    document.getElementById("dataset-file-picker").value="";
+    const registeredPath=d.dataset?.path||"";
+    toast("done",d.m5?"M5 bundle added":"Dataset added",registeredPath);
+    loadDatasets();
+    return;
+  }
+
   const r=await fetch(`${BACKEND}/api/datasets`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name,path:dpath})});
   const d=await r.json();
   if(!r.ok){toast("error","Could not add dataset",d.error);return}
@@ -1796,14 +1871,32 @@ document.getElementById("btn-cancel").addEventListener("click",async()=>{
   catch(e){toast("error","Cancel failed",e.message)}
 });
 document.getElementById("btn-pipeline").addEventListener("click",async()=>{
-  if(!modelValid||!selectedModelId)return;
+  if(!selectedDatasetId){toast("error","Select a dataset","");return}
+  const selectedDataset=datasetsCache.find(d=>String(d.id)===String(selectedDatasetId));
   const btn=document.getElementById("btn-pipeline");
   btn.disabled=true; btn.textContent="⬡ Starting…";
   try{
-    const res=await fetch(`${BACKEND}/api/pipeline`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({modelId:selectedModelId,datasetId:selectedDatasetId||undefined})});
+    const isM5Bundle=isM5BundleDataset(selectedDataset);
+    const endpoint=isM5Bundle?'/api/m5/trigger':'/api/pipeline';
+    if(!isM5Bundle&&(!modelValid||!selectedModelId)){toast("error","Select a model","");return}
+    const mode = document.getElementById("pipeline-mode")?.value || "train";
+    const body=isM5Bundle
+      ? {
+          datasetId:selectedDatasetId,
+          runId:`m5_${Date.now()}`,
+          conf: {
+            learning_rate: document.getElementById("m5-lr")?.value,
+            n_estimators: document.getElementById("m5-nest")?.value,
+            num_leaves: document.getElementById("m5-leaves")?.value,
+            max_depth: document.getElementById("m5-depth")?.value,
+            mode
+          }
+        }
+      : {modelId:selectedModelId,datasetId:selectedDatasetId||undefined,mode};
+    const res=await fetch(`${BACKEND}${endpoint}`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
     const data=await res.json();
     if(!res.ok) toast("error","Pipeline failed",data.error);
-    else toast("done","Pipeline triggered",`DAG run: ${data.dagRunId}`);
+    else toast("done",isM5Bundle?"M5 pipeline triggered":"Pipeline triggered",`DAG run: ${data.dagRunId||data.dag_run_id}`);
   }catch(e){toast("error","Could not reach server",e.message)}
   finally{btn.disabled=false;btn.textContent="⬡ Pipeline"}
 });
@@ -2126,8 +2219,10 @@ async function populateScheduleDropdowns(){
 let phChartInstance=null;
 
 function phFmtDate(ts){ if(!ts)return'—'; const d=new Date(ts); return d.toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'})+' '+d.toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'}) }
-function phAccClass(a){ if(a==null)return'mid'; return a>=88?'hi':a>=82?'mid':'lo' }
-function phSmapeColor(v){ if(v==null)return'var(--text-muted)'; return v<10?'var(--success)':v<15?'var(--warn)':'var(--error)' }
+// phWapeClass: color coding for WAPE % — lower is better
+// wapePct is 0-100 (e.g. 8.7 means 8.7% WAPE)
+function phWapeClass(wapePct){ if(wapePct==null)return'mid'; return wapePct<=10?'hi':wapePct<=20?'mid':'lo' }
+function phSmapeColor(v){ if(v==null)return'var(--text-muted)'; return v<10?'var(--success)':v<20?'var(--warn)':'var(--error)' }
 
 function populateArFilters(rows){ 
   const models=[...new Set(rows.map(r=>r.model_name).filter(Boolean))].sort();
@@ -2146,10 +2241,22 @@ function renderPhStats(rows){
   if(!rows.length){strip.style.display='none';return}
   strip.style.display='grid';
   const latest=rows[0];
-  const best=rows.reduce((b,r)=>((r.accuracypercentage??-1)>(b?.accuracypercentage??-1)?r:b),null);
+  const rowWapePct = (r) => {
+    if(r?.wape != null) return r.wape * 100;
+    if(r?.accuracypercentage != null) return 100 - r.accuracypercentage;
+    return null;
+  };
+  const best=rows.reduce((b,r)=>{
+    const current=rowWapePct(r);
+    const bestSoFar=rowWapePct(b);
+    if(current==null) return b;
+    if(bestSoFar==null || current<bestSoFar) return r;
+    return b;
+  },null);
   document.getElementById('ph-stat-runs').textContent=rows.length;
   document.getElementById('ph-stat-runs-sub').textContent=`since ${phFmtDate(rows[rows.length-1]?.recorded_at).split(',')[0]}`;
-  document.getElementById('ph-stat-best').textContent=best?.accuracypercentage!=null?best.accuracypercentage.toFixed(1)+'%':'—';
+  const bestWapePct=rowWapePct(best);
+  document.getElementById('ph-stat-best').textContent=bestWapePct!=null?bestWapePct.toFixed(1)+'%':'—';
   document.getElementById('ph-stat-best-sub').textContent=best?`run #${best.job_id} · ${phFmtDate(best.recorded_at).split(',')[0]}`:'';
   document.getElementById('ph-stat-smape').textContent=latest?.smape!=null?latest.smape.toFixed(2):'—';
   document.getElementById('ph-stat-smape-sub').textContent=latest?`run #${latest.job_id}`:'';
@@ -2161,24 +2268,27 @@ function renderPhTable(rows){
   const tbody=document.getElementById('ph-hist-tbody');
   document.getElementById('ph-hist-count').textContent=rows.length?`${rows.length} entr${rows.length===1?'y':'ies'}`:'—';
   if(!rows.length){
-    tbody.innerHTML=`<tr><td colspan="10"><div class="ph-empty">No accuracy records yet.</div></td></tr>`;
+    tbody.innerHTML=`<tr><td colspan="10"><div class="ph-empty">No metric records yet.</div></td></tr>`;
     return;
   }
   tbody.innerHTML=rows.map(r=>{
-    const acc=r.accuracypercentage;
-    const cls=phAccClass(acc);
+    // Prefer explicit wape column; fall back to back-computing from old accuracypercentage rows
+    const wapeFrac = r.wape != null ? r.wape :
+      (r.accuracypercentage != null ? (100 - r.accuracypercentage) / 100 : null);
+    const wapePct = wapeFrac != null ? wapeFrac * 100 : null;
+    const cls = phWapeClass(wapePct);
     const trainPill=r.train_job_id?`<span class="job-pill train" onclick="event.stopPropagation();showView('job',${r.train_job_id})">#${r.train_job_id} train</span>`:'<span style="color:var(--text-dim);font-size:10px">—</span>';
     const runPill=r.job_id?`<span class="job-pill run" onclick="event.stopPropagation();showView('job',${r.job_id})">#${r.job_id} run</span>`:'<span style="color:var(--text-dim);font-size:10px">—</span>';
     const modelObj=modelsCache.find(m=>m.name===r.model_name);
     const pubBtn=modelObj
-      ?`<button class="btn-pub-row" onclick="openRowPublishModal(${modelObj.id},'${escAttr(r.model_name)}',${r.job_id||'null'},${acc!=null?acc:'null'})">↑ Publish</button>`
+      ?`<button class="btn-pub-row" onclick="openRowPublishModal(${modelObj.id},'${escAttr(r.model_name)}',${r.job_id||'null'},${wapePct!=null?wapePct.toFixed(2):'null'})">↑ Publish</button>`
       :`<span style="font-family:'DM Mono',monospace;font-size:10px;color:var(--text-dim)">—</span>`;
     return `<tr>
       <td style="color:var(--text-dim)">${r.id}</td>
       <td style="color:var(--text)">${esc(r.model_name||'—')}</td>
       <td>${esc(r.dataset_name||'—')}</td>
       <td>${phFmtDate(r.recorded_at)}</td>
-      <td><div class="acc-bar-cell"><div class="acc-track"><div class="acc-fill ${cls}" style="width:${acc!=null?Math.min(100,acc).toFixed(0):0}%"></div></div><span class="acc-num">${acc!=null?acc.toFixed(1)+'%':'—'}</span></div></td>
+      <td><div class="acc-bar-cell"><div class="acc-track"><div class="acc-fill ${cls}" style="width:${wapePct!=null?Math.min(100,wapePct).toFixed(0):0}%"></div></div><span class="acc-num">${wapePct!=null?wapePct.toFixed(1)+'%':'—'}</span></div></td>
       <td style="color:${phSmapeColor(r.smape)}">${r.smape!=null?r.smape.toFixed(2):'—'}</td>
       <td>${r.rmse!=null?r.rmse.toFixed(2):'—'}</td>
       <td>${trainPill}</td>
@@ -2204,13 +2314,13 @@ let phChartView = 'acc';
 
 function phChartDatasets(view, chrono, accData, smapeData) {
   const accDS = {
-    label:'Accuracy %', data:accData,
+    label:'WAPE %', data:accData,
     borderColor:'#00e89a', backgroundColor:'rgba(0,232,154,0.08)',
     borderWidth:2, pointRadius:3, pointBackgroundColor:'#00e89a',
     tension:0.3, yAxisID:'y', spanGaps:true,
   };
   const smaDS = {
-    label:'sMAPE', data:smapeData,
+    label:'SMAPE', data:smapeData,
     borderColor:'#ffb347', backgroundColor:'rgba(255,179,71,0.06)',
     borderWidth:2, pointRadius:3, pointBackgroundColor:'#ffb347',
     tension:0.3, borderDash:[4,3], spanGaps:true,
@@ -2257,7 +2367,12 @@ function renderPhChart(rows) {
   panel.style.display='block';
   const chrono = [...rows].reverse();
   const labels = chrono.map(r => new Date(r.recorded_at).toLocaleDateString('en-GB',{day:'2-digit',month:'short'}));
-  const accData = chrono.map(r => r.accuracypercentage!=null ? parseFloat(r.accuracypercentage.toFixed(2)) : null);
+  const wapeData  = chrono.map(r => {
+    // Prefer explicit wape column; back-compute from old accuracypercentage for legacy rows
+    if(r.wape != null) return parseFloat((r.wape * 100).toFixed(2));
+    if(r.accuracypercentage != null) return parseFloat((100 - r.accuracypercentage).toFixed(2));
+    return null;
+  });
   const smapeData = chrono.map(r => r.smape!=null ? parseFloat(r.smape.toFixed(2)) : null);
   if(phChartInstance){phChartInstance.destroy(); phChartInstance=null}
   phChartView = 'acc';
@@ -2270,7 +2385,7 @@ function renderPhChart(rows) {
   if(legSma) legSma.classList.add('ph-leg-dimmed');
   phChartInstance = new Chart(document.getElementById('ph-acc-chart'), {
     type:'line',
-    data:{ labels, datasets: phChartDatasets('acc', chrono, accData, smapeData) },
+    data:{ labels, datasets: phChartDatasets('acc', chrono, wapeData, smapeData) },
     options:{
       responsive:true, maintainAspectRatio:false,
       plugins:{
@@ -2285,7 +2400,7 @@ function renderPhChart(rows) {
       scales: phChartScales('acc'),
     }
   });
-  phChartInstance._chartData = {chrono, accData, smapeData};
+  phChartInstance._chartData = {chrono, accData: wapeData, smapeData};
 }
 async function loadPipelineHistory(){
   try{
@@ -2301,12 +2416,12 @@ async function loadPipelineHistory(){
 }
 
 // ── Publish from accuracy row ──────────────────────────────────────────────────
-function openRowPublishModal(modelId, modelName, jobId, accuracy){
-  rowPublishContext={modelId,modelName,jobId,accuracy};
+function openRowPublishModal(modelId, modelName, jobId, wapePct){
+  rowPublishContext={modelId,modelName,jobId,wapePct};
   document.getElementById('pub-modal-info').innerHTML=
     `Publishing model: <strong style="color:var(--accent)">${esc(modelName)}</strong>`+
     (jobId?` · linked to job #${jobId}`:'') +
-    (accuracy!=null?` · accuracy: ${accuracy.toFixed(1)}%`:'');
+    (wapePct!=null?` · WAPE: ${parseFloat(wapePct).toFixed(1)}%`:'');
   document.getElementById('pub-modal-tag').value='';
   document.getElementById('pub-modal-notes').value='';
   document.getElementById('pub-modal-error').style.display='none';
@@ -2329,7 +2444,7 @@ async function confirmRowPublish(){
     const r=await fetch(`${BACKEND}/api/models/${modelId}/publish`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tag:tag||undefined,notes,jobId:jobId||undefined})});
     const data=await r.json();
     if(!r.ok){errEl.textContent=data.error||r.statusText;errEl.style.display='block';return}
-    toast('done',`Published ${data.tag}`,`${data.fileCount} file${data.fileCount!==1?'s':''}${data.accuracy!=null?' · accuracy '+data.accuracy.toFixed(1)+'%':''}`);
+    toast('done',`Published ${data.tag}`,`${data.fileCount} file${data.fileCount!==1?'s':''}${data.wape!=null?' · WAPE '+((data.wape)*100).toFixed(1)+'%':''}`);
     closeInfoModal('publish');
     // Refresh versions panel if open
     if(openVersionPanels.has(modelId)) refreshModelVersionPanel(modelId);
@@ -2381,13 +2496,13 @@ function renderVersionsList(data){
   if(!versions.length){container.innerHTML='<div class="versions-empty">No versions published yet.</div>';return}
   container.innerHTML=versions.map(v=>{
     const isLatest=v.tag===data.latest;
-    const accStr=v.accuracy!=null?v.accuracy.toFixed(1)+'%':null;
+    const wapePctStr = v.accuracy != null ? (parseFloat(v.accuracy)).toFixed(1) + '%' : null;
     return `<div class="version-card ${isLatest?'is-latest':''}" id="vercard-${esc(v.tag)}">
       <div class="version-card-header">
         <span class="version-tag">${esc(v.tag)}</span>
         ${isLatest?'<span class="version-latest-badge">latest</span>':''}
         <div class="version-meta">
-          ${accStr?`<div class="version-meta-item">accuracy <span>${esc(accStr)}</span></div>`:''}
+          ${wapePctStr?`<div class="version-meta-item">WAPE <span>${esc(wapePctStr)}</span></div>`:''}
           ${v.jobId?`<div class="version-meta-item">job <span>#${esc(String(v.jobId))}</span></div>`:''}
           <div class="version-meta-item">${esc(new Date(v.publishedAt).toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'}))}</div>
         </div>
@@ -2425,7 +2540,7 @@ async function onPubJobLookup(){
     try{
       const rows=await fetch(`${BACKEND}/api/accuracy/all`).then(r=>r.json());
       const match=rows.find(r=>r.job_id===jobId);
-      result.textContent=match?.accuracypercentage!=null?`✓ accuracy: ${match.accuracypercentage.toFixed(1)}%`:'no accuracy record found';
+      result.textContent=match?.wape!=null?`✓ WAPE: ${(match.wape*100).toFixed(1)}%`:'no metric record found';
     }catch(_){result.textContent='lookup failed'}
   },400);
 }
@@ -2442,7 +2557,7 @@ async function submitPublish(){
     const r=await fetch(`${BACKEND}/api/models/${pubModelId}/publish`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tag:tag||undefined,notes,jobId})});
     const data=await r.json();
     if(!r.ok){errEl.textContent=data.error||r.statusText;errEl.style.display='block';toast('error','Publish failed',data.error);return}
-    toast('done',`Published ${data.tag}`,`${data.fileCount} file${data.fileCount!==1?'s':''}${data.accuracy!=null?' · accuracy '+data.accuracy.toFixed(1)+'%':''}`);
+    toast('done',`Published ${data.tag}`,`${data.fileCount} file${data.fileCount!==1?'s':''}${data.wape!=null?' · WAPE '+((data.wape)*100).toFixed(1)+'%':''}`);
     document.getElementById('pub-tag-input').value='';
     document.getElementById('pub-job-input').value='';
     document.getElementById('pub-notes-input').value='';
@@ -2477,8 +2592,26 @@ document.getElementById('dataset-folder-picker').addEventListener('change', func
   const files = this.files;
   if (!files || !files.length) return;
   const folderName = files[0].webkitRelativePath.split('/')[0];
-  document.getElementById('dataset-add-path').value = folderName;
+  document.getElementById('dataset-file-picker').value = "";
+  document.getElementById('dataset-add-path').value = "";
   document.getElementById('dataset-add-name').value = document.getElementById('dataset-add-name').value || folderName;
+  const status = document.getElementById('dataset-upload-status');
+  const names = Array.from(files).map(f => (f.webkitRelativePath.split('/').slice(1).join('/') || f.name));
+  const isM5 = ['calendar.csv','sell_prices.csv','sales_train_validation.csv'].every(n => names.includes(n)) && names.length === 3;
+  status.style.display = 'block';
+  status.textContent = `${files.length} file${files.length!==1?'s':''} ready from ${folderName}${isM5?' · M5 bundle detected':''} — click Add Dataset to upload`;
+});
+
+document.getElementById('dataset-file-picker').addEventListener('change', function() {
+  const files = this.files;
+  if (!files || !files.length) return;
+  const fileName = files[0].name || 'dataset';
+  document.getElementById('dataset-folder-picker').value = "";
+  document.getElementById('dataset-add-path').value = "";
+  document.getElementById('dataset-add-name').value = document.getElementById('dataset-add-name').value || fileName.replace(/\.(csv|json|parquet|txt|tsv)$/i,'');
+  const status = document.getElementById('dataset-upload-status');
+  status.style.display = 'block';
+  status.textContent = `${files.length} dataset file${files.length!==1?'s':''} ready — click Add Dataset to upload`;
 });
 
 // ── boot ──────────────────────────────────────────────────────────────────────

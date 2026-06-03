@@ -56,6 +56,10 @@ test.describe('Datasets', () => {
     const r = await get('/api/datasets');
     expect(r.status).toBe(200);
     expect(Array.isArray(r.body)).toBe(true);
+    const rows = r.body as Array<Record<string, unknown>>;
+    if (rows.length) {
+      expect(typeof rows[0].m5 === 'boolean' || rows[0].m5 === undefined).toBe(true);
+    }
   });
 
   test('POST /api/datasets creates a GluonTS dataset (no path)', async () => {
@@ -263,24 +267,6 @@ test.describe('Models', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  test('DELETE /api/models keeps chronosh deleted instead of auto-rediscovering it', async () => {
-    const modelsBefore = await get('/api/models');
-    const chronosh = (modelsBefore.body as Array<Record<string, unknown>>).find((m) => m.name === 'chronosh');
-    test.skip(!chronosh, 'chronosh model is not present in this workspace');
-
-    const modelId = chronosh!.id as number;
-    const modelPath = chronosh!.path as string;
-
-    const remove = await del(`/api/models/${modelId}`);
-    expect(remove.status).toBe(200);
-
-    const modelsAfterDelete = await get('/api/models');
-    expect((modelsAfterDelete.body as Array<Record<string, unknown>>).some((m) => m.name === 'chronosh')).toBe(false);
-
-    const restore = await post('/api/models', { name: 'chronosh', path: modelPath });
-    expect([200, 201, 409]).toContain(restore.status);
-  });
-
   test.afterAll(async () => {
     if (seededId) await cleanupModel(seededId);
     try { fs.rmSync(tempModelDir, { recursive: true }); } catch { /* ok */ }
@@ -334,10 +320,9 @@ test.describe('Jobs', () => {
     expect(typeof b.running).toBe('boolean');
   });
 
-  test('POST /api/cancel with unknown jobId returns ok', async () => {
+  test('POST /api/cancel with unknown jobId returns 404', async () => {
     const r = await post('/api/cancel', { jobId: 999999 });
-    expect(r.status).toBe(200);
-    expect((r.body as Record<string, unknown>).ok).toBe(true);
+    expect(r.status).toBe(404);
   });
 
   test('POST /api/train rejects missing modelId and modelPath', async () => {

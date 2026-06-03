@@ -2,8 +2,12 @@
 from __future__ import annotations
 
 import argparse
+import inspect
+import hashlib
 import json
+import os
 import sys
+import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Iterable
@@ -11,7 +15,6 @@ from typing import Iterable
 import joblib
 import numpy as np
 import pandas as pd
-from sklearn.base import clone
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import ExtraTreesRegressor, RandomForestRegressor
 from sklearn.ensemble import HistGradientBoostingRegressor
@@ -24,6 +27,7 @@ from sklearn.preprocessing import OneHotEncoder
 sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
 
 DEFAULT_OUTPUT_DIR = Path("outputs/general_model")
+MIN_REQUIRED_FEATURE_COVERAGE = 0.6
 
 
 @dataclass
@@ -103,6 +107,62 @@ def parse_json_object(value: str | None, context: str) -> dict[str, object]:
     return loaded
 
 
+def write_active_model_meta(
+    output_dir: Path,
+    dataset_name: str,
+    train_job_id: int | None,
+) -> None:
+    """Write active_model.json atomically after a successful training run.
+
+    This file is the single source of truth for active-model resolution.
+    It records:
+      - active_bundle_path  : absolute path to the newly written model_bundle.joblib
+      - source_train_job_id : JOB_ID env var injected by server.js (or None)
+      - dataset_name        : dataset this bundle was trained on
+      - last_successful_training_at : ISO-8601 UTC timestamp
+      - artifact_written_at : mtime of model_bundle.joblib in ms since epoch
+      - artifact_hash_sha256: SHA-256 of model_bundle.joblib
+      - newly_produced_by_latest_job: always True here (proves fresh write)
+    """
+    bundle_path = output_dir / "model_bundle.joblib"
+    if not bundle_path.exists():
+        print(f"[WARN] write_active_model_meta: {bundle_path} not found; skipping.",
+              file=sys.stderr)
+        return
+
+    # SHA-256 of the freshly written bundle
+    sha256 = hashlib.sha256()
+    with bundle_path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            sha256.update(chunk)
+    digest = sha256.hexdigest()
+
+    mtime_ms = int(bundle_path.stat().st_mtime * 1000)
+    now_iso = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+
+    meta = {
+        "active_bundle_path": str(bundle_path.resolve()),
+        "source_train_job_id": train_job_id,
+        "dataset_name": dataset_name,
+        "last_successful_training_at": now_iso,
+        "artifact_written_at": mtime_ms,
+        "artifact_hash_sha256": digest,
+        "artifact_mtime_ms": mtime_ms,
+        "newly_produced_by_latest_job": True,
+    }
+
+    meta_path = output_dir / "active_model.json"
+    tmp_path = meta_path.with_suffix(".tmp")
+    tmp_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    os.replace(tmp_path, meta_path)  # atomic on POSIX and Windows
+
+    # Tagged line parsed by server.js parseActiveModelPath()
+    print(f"[ACTIVE_MODEL] {bundle_path.resolve()}")
+    print(f"[train] Active model promoted: {meta_path.resolve()}")
+    print(f"[train] Artifact SHA-256: {digest}")
+    print(f"[train] Artifact mtime:   {mtime_ms} ms")
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -135,6 +195,7 @@ def parse_args() -> argparse.Namespace:
     train.add_argument("--num-samples", type=int, default=None, help="Alias for max_series")
     train.add_argument("--random-state", type=int, default=42)
     train.add_argument("--output-dir", default=str(DEFAULT_OUTPUT_DIR))
+    train.add_argument("--dataset-name", default="", help="Dataset name written into active_model.json.")
 
     predict = subparsers.add_parser("predict", help="Run predictions with an exported model bundle.")
     predict.add_argument("--data", required=True, help="Input CSV path.")
@@ -174,11 +235,12 @@ def parse_args() -> argparse.Namespace:
     pkl_predict.add_argument("--metrics-output", default=None, help="Optional metrics CSV path when --target-col is present.")
     pkl_predict.add_argument("--report-output", default=None, help="Optional preprocessing report JSON path.")
 
-    pkl_train = subparsers.add_parser("pkl-train", help="Retrain a clone of any fitted .pkl model.")
+    pkl_train = subparsers.add_parser("pkl-train", help="Continue training from an existing fitted .pkl model when supported.")
     pkl_train.add_argument("--model-pkl", required=True, help="Path to fitted .pkl/.joblib model.")
     pkl_train.add_argument("--data", required=True, help="Training CSV path.")
     pkl_train.add_argument("--target-col", required=True, help="Target column to predict.")
     pkl_train.add_argument("--output-dir", default=str(DEFAULT_OUTPUT_DIR))
+    pkl_train.add_argument("--dataset-name", default="", help="Dataset name written into active_model.json.")
     pkl_train.add_argument("--feature-cols", default="", help="Comma-separated model feature columns.")
     pkl_train.add_argument("--feature-file", default=None, help="CSV/TXT file containing feature names.")
     pkl_train.add_argument("--date-col", default=None, help="Optional date column to parse and use for date features.")
@@ -197,8 +259,14 @@ def parse_args() -> argparse.Namespace:
 
 
 def read_csv(path: str | Path, date_col: str | None = None) -> pd.DataFrame:
+    data_path = Path(path)
+    if data_path.suffix.lower() == ".parquet":
+        df = pd.read_parquet(data_path)
+        if date_col and date_col in df.columns:
+            df[date_col] = pd.to_datetime(df[date_col], errors="coerce")
+        return df
     parse_dates = [date_col] if date_col else None
-    return pd.read_csv(path, parse_dates=parse_dates)
+    return pd.read_csv(data_path, parse_dates=parse_dates)
 
 
 def validate_columns(df: pd.DataFrame, columns: Iterable[str], context: str, strict: bool = True) -> list[str]:
@@ -243,15 +311,68 @@ def infer_model_features(model) -> list[str]:
     return []
 
 
+def infer_dataset_features_by_count(
+    df: pd.DataFrame,
+    model,
+    target_col: str | None = None,
+    date_col: str | None = None,
+    id_cols: list[str] | None = None,
+) -> list[str]:
+    expected = getattr(model, "n_features_in_", None)
+    if expected is None:
+        return []
+    excluded = {col for col in [target_col, date_col, "target", "sales", "date", "d", "id"] if col}
+    excluded.update(id_cols or [])
+    candidates = [col for col in df.columns if col not in excluded]
+    return candidates if len(candidates) == int(expected) else []
+
+
+def feature_coverage_stats(
+    feature_cols: list[str],
+    default_filled_features: list[str],
+    global_filled_features: list[str],
+) -> dict[str, float | int]:
+    total = len(feature_cols)
+    missing = len(set(default_filled_features) | set(global_filled_features))
+    present = max(total - missing, 0)
+    coverage = (present / total) if total else 1.0
+    return {
+        "total": total,
+        "present": present,
+        "missing": missing,
+        "coverage": coverage,
+    }
+
+
+def assert_minimum_feature_coverage(
+    feature_cols: list[str],
+    default_filled_features: list[str],
+    global_filled_features: list[str],
+    context: str,
+) -> None:
+    stats = feature_coverage_stats(feature_cols, default_filled_features, global_filled_features)
+    if stats["coverage"] < MIN_REQUIRED_FEATURE_COVERAGE:
+        raise ValueError(
+            f"{context} only provides {stats['present']}/{stats['total']} required feature columns "
+            f"before auto-fill ({stats['coverage']:.0%} coverage). Refusing to continue because the "
+            "model would be trained or scored on placeholder features instead of the engineered inputs "
+            "it was built for."
+        )
+
+
 def is_lightgbm_model(model) -> bool:
     return model.__class__.__module__.split(".", 1)[0] == "lightgbm"
 
 
+def is_xgboost_model(model) -> bool:
+    return model.__class__.__module__.split(".", 1)[0] == "xgboost"
+
+
 def prepare_estimator_features(df: pd.DataFrame, feature_cols: list[str], model) -> pd.DataFrame:
     frame = df[feature_cols].copy()
-    if is_lightgbm_model(model):
+    if is_lightgbm_model(model) or is_xgboost_model(model):
         for col in frame.columns:
-            if frame[col].dtype.name in {"object", "category", "bool"}:
+            if frame[col].dtype.name in {"object", "bool"}:
                 frame[col] = frame[col].astype("category")
     return frame
 
@@ -463,6 +584,16 @@ def metric_rows(actual: pd.Series, prediction: np.ndarray) -> dict[str, float]:
 
 
 def prediction_metric_rows(actual: pd.Series, prediction: np.ndarray) -> dict[str, float | int]:
+    """Compute regression evaluation metrics.
+
+    Returns WAPE (0-1 fraction), SMAPE (0-200 percentage), and RMSE.
+    No derived 'accuracy' field — callers should display the raw error metrics.
+
+    Formulas:
+      SMAPE = mean(2|A-F| / (|A|+|F|)) × 100   [0-200%]
+      WAPE  = sum(|A-F|) / sum(|A|)              [0-1 fraction]
+      RMSE  = sqrt(mean((A-F)^2))
+    """
     actual_num = pd.to_numeric(actual, errors="coerce")
     pred_num = pd.Series(np.asarray(prediction), index=actual.index)
     pred_num = pd.to_numeric(pred_num, errors="coerce")
@@ -478,7 +609,6 @@ def prediction_metric_rows(actual: pd.Series, prediction: np.ndarray) -> dict[st
     np.divide(2 * np.abs(error), denominator, out=smape_terms, where=denominator != 0)
     smape = float(np.mean(smape_terms) * 100)
     wape_val = float(np.abs(error).sum() / max(np.abs(actual_arr).sum(), 1e-9))
-    accuracy = round(max(0, min(100, 100 - (wape_val * 100))), 2)
     return {
         "rows": int(valid.sum()),
         "mae": round(float(mean_absolute_error(actual_arr, pred_arr)), 6),
@@ -486,25 +616,31 @@ def prediction_metric_rows(actual: pd.Series, prediction: np.ndarray) -> dict[st
         "wape": round(wape_val, 6),
         "bias": round(float(error.sum() / max(actual_arr.sum(), 1e-9)), 6),
         "smape": round(smape, 6),
-        "accuracy": accuracy,
         "r2": round(float(r2_score(actual_arr, pred_arr)), 6) if len(actual_arr) > 1 else float("nan"),
     }
 
 
 def print_tagged_metrics(metrics: dict[str, float | int]) -> None:
+    """Print a human-readable table of metrics and tagged lines for server.js parsing.
+
+    Tagged line formats parsed by parseMetrics() in server.js:
+      [WAPE]  <0-1 fraction, e.g. 0.0876>
+      [SMAPE] <0-200 percentage, e.g. 14.73>
+      [RMSE]  <value in original units>
+    """
     print("\n[predict] -- Evaluation Results ----------------------")
-    for key in ["mae", "rmse", "wape", "bias", "smape", "accuracy", "r2"]:
+    for key in ["mae", "rmse", "wape", "bias", "smape", "r2"]:
         value = metrics.get(key)
         if value is not None:
             print(f"  {key.upper():25s}: {value:.4f}")
     print("[predict] --------------------------------------------")
 
+    if "wape" in metrics:
+        print(f"[WAPE]     {metrics['wape']:.6f}")
     if "smape" in metrics:
         print(f"[SMAPE]    {metrics['smape']:.4f}")
     if "rmse" in metrics:
         print(f"[RMSE]     {metrics['rmse']:.4f}")
-    if "accuracy" in metrics:
-        print(f"[ACCURACY] {metrics['accuracy']:.2f}")
 
 
 def train(args: argparse.Namespace) -> None:
@@ -582,12 +718,35 @@ def train(args: argparse.Namespace) -> None:
     validation_predictions["prediction"] = predictions
     validation_predictions["error"] = validation_predictions[config.target_col] - validation_predictions["prediction"]
 
+    # -- Compute time-series context tail for inference lag reconstruction --
+    ts_context_tail = pd.DataFrame()
+    if config.lag_days or config.rolling_windows:
+        # The context needed per group is max(max_lag, max_shift + max_window) + 1
+        all_values = list(config.lag_days) + list(config.rolling_windows)
+        context_rows = max(all_values, default=0) + 1
+        if config.rolling_windows and config.lag_days:
+            # Rolling features use shift(1) then rolling(window), so need max(lag, window+1)
+            context_rows = max(context_rows, max(config.rolling_windows) + 1)
+        if context_rows > 1:
+            if config.id_cols:
+                ts_context_tail = df.groupby(config.id_cols).tail(context_rows)
+            else:
+                ts_context_tail = df.tail(context_rows)
+            # Cap to prevent oversized bundles
+            MAX_CONTEXT_ROWS = 10_000
+            if len(ts_context_tail) > MAX_CONTEXT_ROWS:
+                print(f"[train] Capping time-series context tail from {len(ts_context_tail)} to {MAX_CONTEXT_ROWS} rows")
+                ts_context_tail = ts_context_tail.tail(MAX_CONTEXT_ROWS)
+            print(f"[train] Saved {len(ts_context_tail)} historical context rows for inference lag/rolling features")
+
     bundle = {
         "pipeline": pipeline,
         "config": asdict(config),
         "feature_cols": feature_cols,
         "categorical_cols": categorical_cols,
         "numeric_cols": numeric_cols,
+        "ts_context_tail": ts_context_tail,
+        "ts_context_rows": context_rows if (config.lag_days or config.rolling_windows) else 0,
     }
     joblib.dump(bundle, output_dir / "model_bundle.joblib")
     validation_predictions.to_csv(output_dir / "validation_predictions.csv", index=False)
@@ -595,11 +754,47 @@ def train(args: argparse.Namespace) -> None:
     pd.Series(feature_cols, name="feature").to_csv(output_dir / "feature_columns.csv", index=False)
     (output_dir / "config.json").write_text(json.dumps(asdict(config), indent=2), encoding="utf-8")
 
+    # -- Generate forecast plot for UI (Training mode) --
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        
+        plot_df = validation_predictions.copy()
+        if config.date_col and config.date_col in plot_df.columns:
+            plot_df = plot_df.sort_values(config.date_col).reset_index(drop=True)
+        else:
+            plot_df = plot_df.sort_values("prediction").reset_index(drop=True)
+            
+        plt.figure(figsize=(10, 5))
+        if config.target_col in plot_df.columns:
+            plt.plot(plot_df.index, plot_df[config.target_col], color='#e0e0e0', linewidth=1.2, label='Actual')
+        plt.plot(plot_df.index, plot_df["prediction"], color='#00d4ff', linewidth=1.5, label='Prediction')
+        
+        plt.title(f"Validation Forecast ({config.model_name})", color='#333333')
+        plt.xlabel("Date" if config.date_col and config.date_col in plot_df.columns else "Validation Sample")
+        plt.ylabel("Target Value")
+        plt.grid(True, alpha=0.3)
+        plt.legend()
+        
+        plot_path = output_dir / "forecast.png"
+        plt.savefig(plot_path, bbox_inches='tight', dpi=120)
+        plt.close()
+        print(f"[train] Forecast plot saved to: {plot_path}")
+    except Exception as e:
+        print(f"[train] Warning: Could not generate forecast plot: {e}")
+
     print("Training complete.")
     print(f"Model bundle: {output_dir / 'model_bundle.joblib'}")
     print(f"Metrics: {output_dir / 'metrics.csv'}")
     print(pd.DataFrame([metrics]).to_string(index=False))
     print_tagged_metrics(metrics)
+
+    # Promote newly trained artifact to active
+    dataset_name = getattr(args, "dataset_name", "") or ""
+    train_job_id_str = os.environ.get("JOB_ID", "")
+    train_job_id = int(train_job_id_str) if train_job_id_str.isdigit() else None
+    write_active_model_meta(output_dir, dataset_name, train_job_id)
 
 
 def predict(args: argparse.Namespace) -> None:
@@ -645,7 +840,23 @@ def predict(args: argparse.Namespace) -> None:
 
     config = WrapperConfig(**bundle["config"])
     df = read_csv(args.data, config.date_col)
+
+    # -- Restore time-series context for lag/rolling feature reconstruction --
+    ts_tail = bundle.get("ts_context_tail")
+    prepended_context = False
+    n_context = 0
+    if ts_tail is not None and not ts_tail.empty and (config.lag_days or config.rolling_windows):
+        n_context = len(ts_tail)
+        df = pd.concat([ts_tail, df], ignore_index=True)
+        prepended_context = True
+        print(f"[predict] Prepended {n_context} historical context rows for lag/rolling features")
+
     df = add_time_series_features(df, config)
+
+    # Slice off the prepended context rows — keep only original inference rows
+    if prepended_context:
+        df = df.iloc[n_context:].reset_index(drop=True)
+        print(f"[predict] Removed context rows; inference data has {len(df)} rows")
 
     feature_cols = bundle["feature_cols"]
     missing = validate_columns(df, feature_cols, "prediction data", strict=False)
@@ -666,6 +877,15 @@ def predict(args: argparse.Namespace) -> None:
     output_path = Path(args.output) if args.output else Path(args.model_bundle).with_name("predictions.csv")
     output_path.parent.mkdir(parents=True, exist_ok=True)
     result.to_csv(output_path, index=False)
+
+    # -- Always compute and print tagged metrics when target_col is present --
+    if config.target_col and config.target_col in result.columns:
+        metrics = prediction_metric_rows(result[config.target_col], result["prediction"])
+        print_tagged_metrics(metrics)
+        metrics_path = output_path.with_name(output_path.stem + "_metrics.csv")
+        pd.DataFrame([metrics]).to_csv(metrics_path, index=False)
+        print(f"[predict] Metrics written to: {metrics_path}")
+
     print(f"Predictions written to: {output_path}")
 
 
@@ -701,8 +921,18 @@ def pkl_predict(args: argparse.Namespace) -> None:
     if not feature_cols:
         feature_cols = infer_model_features(model)
     if not feature_cols:
+        feature_cols = infer_dataset_features_by_count(
+            df,
+            model,
+            target_col=args.target_col,
+            date_col=args.date_col,
+            id_cols=comma_list(args.id_cols),
+        )
+        if feature_cols:
+            print(f"[predict] Inferred {len(feature_cols)} feature columns from dataset order using model.n_features_in_.")
+    if not feature_cols:
         raise ValueError(
-            "Could not infer model features. Pass --feature-cols or --feature-file."
+            "Could not infer model features. Pass --feature-cols, provide --feature-file, or use a dataset whose non-target columns exactly match model.n_features_in_."
         )
 
     default_values = parse_mapping(args.default_values)
@@ -724,6 +954,12 @@ def pkl_predict(args: argparse.Namespace) -> None:
         df[col] = parse_scalar(args.missing_value)
 
     global_filled_features = still_missing if args.fill_missing_features else []
+    assert_minimum_feature_coverage(
+        feature_cols,
+        default_filled_features,
+        global_filled_features,
+        "Prediction data",
+    )
     for col in comma_list(args.categorical_cols):
         if col in df.columns:
             df[col] = df[col].astype("category")
@@ -814,15 +1050,80 @@ def nearby_feature_file(model_pkl: str | Path) -> Path | None:
     return None
 
 
-def clone_estimator(model):
-    try:
-        return clone(model)
-    except Exception:
-        if hasattr(model, "get_params"):
-            return model.__class__(**model.get_params(deep=False))
-        raise ValueError(
-            "Could not clone fitted model. The estimator must support sklearn.clone or get_params()."
-        )
+def continue_fitted_estimator(base_model, features, target):
+    """Continue training from an existing fitted estimator when possible.
+
+    The continuation strategy is chosen in this order:
+      1. ``partial_fit`` for incremental estimators.
+      2. Booster-style continuation for LightGBM / XGBoost / CatBoost wrappers.
+      3. ``warm_start`` for sklearn ensemble estimators that can append trees.
+
+    Raises when the estimator does not expose a supported continuation path so
+    callers do not silently fall back to training from scratch.
+    """
+    is_pipeline = hasattr(base_model, "steps") and isinstance(base_model.steps, list) and len(base_model.steps) > 0
+    estimator = base_model.steps[-1][1] if is_pipeline else base_model
+
+    transformed_features = features
+    if is_pipeline:
+        for _, step in base_model.steps[:-1]:
+            if hasattr(step, "transform"):
+                transformed_features = step.transform(transformed_features)
+
+    if hasattr(estimator, "partial_fit"):
+        estimator.partial_fit(transformed_features, target)
+        return base_model, "partial_fit"
+
+    fit_method = getattr(estimator, "fit", None)
+    fit_signature = None
+    if fit_method:
+        try:
+            fit_signature = inspect.signature(fit_method)
+        except (TypeError, ValueError):
+            fit_signature = None
+
+    if hasattr(estimator, "booster_") and fit_signature and "init_model" in fit_signature.parameters:
+        estimator.fit(transformed_features, target, init_model=estimator.booster_)
+        return base_model, "init_model=booster_"
+
+    if hasattr(estimator, "get_booster") and fit_signature and "xgb_model" in fit_signature.parameters:
+        if hasattr(estimator, "set_params"):
+            try:
+                estimator.set_params(enable_categorical=True)
+            except Exception:
+                pass
+        estimator.fit(transformed_features, target, xgb_model=estimator.get_booster())
+        return base_model, "xgb_model=get_booster()"
+
+    if fit_signature and "init_model" in fit_signature.parameters:
+        estimator.fit(transformed_features, target, init_model=estimator)
+        return base_model, "init_model=self"
+
+    if hasattr(estimator, "get_params"):
+        params = estimator.get_params(deep=False)
+        can_warm_start_rf = "warm_start" in params and "n_estimators" in params and hasattr(estimator, "estimators_")
+        if can_warm_start_rf:
+            current_estimators = len(getattr(estimator, "estimators_", []) or [])
+            current_target = int(params.get("n_estimators") or 0)
+            next_target = max(current_target + max(current_estimators, 1), current_estimators + 1)
+            estimator.set_params(warm_start=True, n_estimators=next_target)
+            estimator.fit(transformed_features, target)
+            return base_model, f"warm_start (+{next_target - current_target} estimators)"
+
+        can_warm_start_hist = "warm_start" in params and "max_iter" in params and hasattr(estimator, "n_iter_")
+        if can_warm_start_hist:
+            current_estimators = getattr(estimator, "n_iter_", 0)
+            current_target = int(params.get("max_iter") or 0)
+            next_target = max(current_target + max(current_estimators, 1), current_estimators + 1)
+            estimator.set_params(warm_start=True, max_iter=next_target)
+            estimator.fit(transformed_features, target)
+            return base_model, f"warm_start (+{next_target - current_target} max_iter)"
+
+    raise ValueError(
+        "This fitted model does not support continuation from existing weights. "
+        "Supported paths are partial_fit, LightGBM/XGBoost/CatBoost continuation, "
+        "or warm_start ensembles with n_estimators."
+    )
 
 
 def estimator_objective(model) -> str:
@@ -843,6 +1144,8 @@ def pkl_train(args: argparse.Namespace) -> None:
     print(f"[train] Target col:        {args.target_col}")
 
     base_model = joblib.load(args.model_pkl)
+    if isinstance(base_model, dict):
+        base_model = base_model.get("estimator") or base_model.get("model") or base_model
     df = read_csv(args.data)
     original_shape = df.shape
     df = apply_column_map(df, parse_mapping(args.column_map))
@@ -857,8 +1160,18 @@ def pkl_train(args: argparse.Namespace) -> None:
     if not feature_cols:
         feature_cols = infer_model_features(base_model)
     if not feature_cols:
+        feature_cols = infer_dataset_features_by_count(
+            df,
+            base_model,
+            target_col=args.target_col,
+            date_col=args.date_col,
+            id_cols=comma_list(args.id_cols),
+        )
+        if feature_cols:
+            print(f"[train] Inferred {len(feature_cols)} feature columns from dataset order using model.n_features_in_.")
+    if not feature_cols:
         raise ValueError(
-            "Could not infer model features from the fitted .pkl. Pass --feature-cols or place a *features.csv file next to it."
+            "Could not infer model features from the fitted .pkl. Pass --feature-cols, place a *features.csv file next to it, or use a dataset whose non-target columns exactly match model.n_features_in_."
         )
 
     validate_columns(df, [args.target_col], "training data")
@@ -880,9 +1193,22 @@ def pkl_train(args: argparse.Namespace) -> None:
     for col in still_missing:
         df[col] = parse_scalar(args.missing_value)
 
+    global_filled_features = still_missing if args.fill_missing_features else []
+    assert_minimum_feature_coverage(
+        feature_cols,
+        default_filled_features,
+        global_filled_features,
+        "Training data",
+    )
+
     for col in comma_list(args.categorical_cols):
         if col in df.columns:
             df[col] = df[col].astype("category")
+
+    if is_lightgbm_model(base_model) or is_xgboost_model(base_model):
+        for col in feature_cols:
+            if col in df.columns and df[col].dtype.name in {"object", "bool"}:
+                df[col] = df[col].astype("category")
 
     trainable = df.dropna(subset=[args.target_col]).copy()
     if trainable.empty:
@@ -902,8 +1228,9 @@ def pkl_train(args: argparse.Namespace) -> None:
     train_df = ordered.iloc[:split_index].copy()
     validation_df = ordered.iloc[split_index:].copy()
 
-    model = clone_estimator(base_model)
-    model.fit(prepare_estimator_features(train_df, feature_cols, model), train_df[args.target_col])
+    train_features = prepare_estimator_features(train_df, feature_cols, base_model)
+    model, continuation_mode = continue_fitted_estimator(base_model, train_features, train_df[args.target_col])
+    print(f"[train] Continued training mode: {continuation_mode}")
 
     predictions = model.predict(prepare_estimator_features(validation_df, feature_cols, model))
     if args.clip_negative_predictions:
@@ -963,7 +1290,7 @@ def pkl_train(args: argparse.Namespace) -> None:
                 "original_columns": int(original_shape[1]),
                 "features": feature_cols,
                 "default_filled_features": default_filled_features,
-                "global_filled_features": still_missing if args.fill_missing_features else [],
+                "global_filled_features": global_filled_features,
             },
             indent=2,
             default=str,
@@ -975,6 +1302,12 @@ def pkl_train(args: argparse.Namespace) -> None:
     print("Training complete.")
     print(f"Model bundle: {output_dir / 'model_bundle.joblib'}")
     print(f"Metrics: {output_dir / 'metrics.csv'}")
+
+    # Promote newly trained artifact to active
+    dataset_name = getattr(args, "dataset_name", "") or ""
+    train_job_id_str = os.environ.get("JOB_ID", "")
+    train_job_id = int(train_job_id_str) if train_job_id_str.isdigit() else None
+    write_active_model_meta(output_dir, dataset_name, train_job_id)
 
 
 def main() -> None:
