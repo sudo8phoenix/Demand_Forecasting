@@ -128,6 +128,10 @@ def task_build_dataset(**ctx):
     ti.xcom_push(key="row_count",    value=0)
 
 def task_train(**ctx):
+    mode = _conf(ctx, "mode", "train")
+    if mode == "inference":
+        print("[train] Skipped because mode is 'inference'")
+        return
     ti         = ctx["ti"]
     model_name = _conf(ctx, "model_name") or DEFAULT_MODEL_NAME
     if not model_name:
@@ -144,6 +148,10 @@ def task_train(**ctx):
     print(f"[train] Job {job_id} complete ✓")
 
 def task_run(**ctx):
+    mode = _conf(ctx, "mode", "train")
+    if mode == "train":
+        print("[run] Skipped because mode is 'train'")
+        return
     ti         = ctx["ti"]
     model_name = _conf(ctx, "model_name") or DEFAULT_MODEL_NAME
     if not model_name:

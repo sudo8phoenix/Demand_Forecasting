@@ -60,6 +60,24 @@ def compute_rmse_manual(test_list, forecasts, prediction_length):
     return float(np.mean(all_rmse)) if all_rmse else None
 
 
+def compute_wape_manual(test_list, forecasts, prediction_length):
+    """Compute WAPE = sum(|actual - forecast|) / sum(|actual|) across all series.
+
+    Returns a 0-1 fraction (multiply by 100 for a percentage).
+    """
+    total_abs_error = 0.0
+    total_abs_actual = 0.0
+    for entry, forecast in zip(test_list, forecasts):
+        actual    = np.asarray(entry["target"][-prediction_length:], dtype=float)
+        predicted = forecast.quantile(0.5)
+        n         = min(len(actual), len(predicted))
+        if n == 0:
+            continue
+        total_abs_error  += float(np.abs(actual[:n] - predicted[:n]).sum())
+        total_abs_actual += float(np.abs(actual[:n]).sum())
+    return float(total_abs_error / max(total_abs_actual, 1e-9)) if total_abs_actual > 0 else None
+
+
 def parse_args():
     p = argparse.ArgumentParser(description="Run Lag-Llama inference on a Monash dataset")
     p.add_argument("--dataset",           type=str,  required=True)
@@ -203,18 +221,21 @@ def main():
         else:
             print("[run] Manual evaluation also failed — no valid series to compare.")
 
-    # ── emit tagged lines for the launcher to parse ───────────────────────────
+    # ── emit tagged lines for the launcher to parse ──────────────────────
     # These exact formats are matched by parseMetrics() in server.js:
-    #   [SMAPE] <value in 0-100>
-    #   [ACCURACY] <value in 0-100>
+    #   [WAPE]  <0-1 fraction, e.g. 0.0876>
+    #   [SMAPE] <0-200 percentage, e.g. 14.73>
+    #   [RMSE]  <value in original units>
     if agg_metrics and "sMAPE" in agg_metrics:
-        # FIX: GluonTS sMAPE is 0-1, convert to percentage
+        # GluonTS sMAPE is 0-1, convert to percentage
         smape_pct = agg_metrics["sMAPE"] * 100
-        accuracy  = max(0.0, min(100.0, 100.0 - smape_pct))
-        print(f"[SMAPE] {smape_pct:.4f}", flush=True)
-        print(f"[ACCURACY] {accuracy:.2f}", flush=True)
+        # Always compute WAPE manually (GluonTS Evaluator does not expose WAPE)
+        wape_val = compute_wape_manual(test_list, forecasts, prediction_length)
+        if wape_val is not None:
+            print(f"[WAPE]     {wape_val:.6f}", flush=True)
+        print(f"[SMAPE]    {smape_pct:.4f}", flush=True)
         if "RMSE" in agg_metrics:
-            print(f"[RMSE] {agg_metrics['RMSE']:.4f}", flush=True)
+            print(f"[RMSE]     {agg_metrics['RMSE']:.4f}", flush=True)
     else:
         print("[SMAPE] unavailable", flush=True)
 

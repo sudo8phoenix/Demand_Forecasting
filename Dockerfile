@@ -28,8 +28,10 @@ RUN pip3 install --break-system-packages \
     lightning \
     transformers \
     lightgbm \
+    xgboost \
     scikit-learn \
-    joblib 
+    joblib \
+    pyarrow
 
 COPY . .
 EXPOSE 5557

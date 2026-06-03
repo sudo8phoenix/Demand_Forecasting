@@ -18,9 +18,12 @@ x-airflow-common: &airflow-common
     DEFAULT_MODEL_NAME: ${DEFAULT_MODEL_NAME}
     EIA_INGEST_CRON: ${EIA_INGEST_CRON}
     PIPELINE_CRON: ${PIPELINE_CRON}
+    M5_LAUNCHER_CONTAINER: ${M5_LAUNCHER_CONTAINER:-launcher-app}
   volumes:
     - ./dags:/opt/airflow/dags
     - ./airflow-logs:/opt/airflow/logs
+    - ./bin/docker:/usr/local/bin/docker:ro
+    - /var/run/docker.sock:/var/run/docker.sock
   depends_on:
     airflow-db:
       condition: service_healthy

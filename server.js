@@ -194,7 +194,7 @@ function removeDagConfigEntry(dagId) {
 }
 
 function isSystemDagId(dagId) {
-  return dagId === "eia_ingest" || dagId === "launcher_pipeline";
+  return dagId === "eia_ingest" || dagId === "launcher_pipeline" || dagId === "m5_pipeline" || dagId === "m5_rollback";
 }
 
 function execPromise(cmd, timeout = 120000) {
@@ -246,6 +246,55 @@ async function airflowFetch(urlPath, options = {}) {
   return res.json();
 }
 
+const M5_DAG_ID = "m5_pipeline";
+const M5_ROLLBACK_DAG_ID = "m5_rollback";
+const M5_REQUIRED_FILES = new Set(["calendar.csv", "sell_prices.csv", "sales_train_validation.csv"]);
+
+function validateM5BundlePath(bundlePath) {
+  if (!bundlePath) throw new Error("bundlePath required");
+  const resolved = path.resolve(bundlePath);
+  if (!fs.existsSync(resolved)) throw new Error(`M5 bundle path does not exist: ${resolved}`);
+  if (!fs.statSync(resolved).isDirectory()) throw new Error(`M5 bundle path must be a directory: ${resolved}`);
+  const files = fs.readdirSync(resolved, { withFileTypes: true }).filter(e => e.isFile()).map(e => e.name);
+  const found = new Set(files);
+  const missing = [...M5_REQUIRED_FILES].filter(name => !found.has(name)).sort();
+  const extra = files.filter(name => !M5_REQUIRED_FILES.has(name)).sort();
+  if (missing.length || extra.length) {
+    const parts = [];
+    if (missing.length) parts.push(`missing: ${missing.join(", ")}`);
+    if (extra.length) parts.push(`extra: ${extra.join(", ")}`);
+    throw new Error(`Invalid M5 V1 bundle; expected exactly calendar.csv, sell_prices.csv, sales_train_validation.csv (${parts.join("; ")})`);
+  }
+  return { path: resolved, files: [...M5_REQUIRED_FILES].sort() };
+}
+
+function datasetLooksLikeM5Bundle(datasetPath) {
+  if (!datasetPath || !fs.existsSync(datasetPath)) return false;
+  try {
+    if (!fs.statSync(datasetPath).isDirectory()) return false;
+    validateM5BundlePath(datasetPath);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+async function triggerAirflowDag(dagId, conf = {}) {
+  const dag = await airflowFetch(`/dags/${encodeURIComponent(dagId)}`);
+  if (dag.is_paused) {
+    await airflowFetch(`/dags/${encodeURIComponent(dagId)}`, { method: "PATCH", body: JSON.stringify({ is_paused: false }) });
+  }
+  return airflowFetch(`/dags/${encodeURIComponent(dagId)}/dagRuns`, {
+    method: "POST",
+    body: JSON.stringify({ conf }),
+  });
+}
+
+function m5StatePath(modelsDir = "") {
+  const root = modelsDir ? path.resolve(modelsDir) : (MODELS_ROOT_ENV || MODELS_ROOT_FALLBACK);
+  return path.join(root, "m5_active", "state.json");
+}
+
 // ── SQLite via sql.js ───────────────────────────────────────────────────────────
 const initSqlJs = require("sql.js");
 const DB_PATH = process.env.DB_PATH
@@ -266,6 +315,11 @@ const AIRFLOW_USER   = process.env.AIRFLOW_USERNAME           || "admin";
 const AIRFLOW_PASS   = process.env.AIRFLOW_PASSWORD           || "admin";
 
 // ── Metric parsing ──────────────────────────────────────────────────────────────
+// All wrappers now emit:
+//   [WAPE]  <0-1 fraction>          e.g. 0.087600
+//   [SMAPE] <0-200 percentage>      e.g. 14.7300
+//   [RMSE]  <value in units>        e.g. 1843.2100
+// No derived accuracy field — WAPE and SMAPE are stored and displayed directly.
 function parseMetrics(logText) {
   const grab = (tag) => {
     const m = logText.match(new RegExp(`\\[${tag}\\]\\s+([-+]?\\d*\\.?\\d+(?:e[-+]?\\d+)?)`, "i"));
@@ -287,16 +341,11 @@ function parseMetrics(logText) {
     }
     return null;
   };
-  const smape    = grab("SMAPE") ?? grabKeyValue("smape") ?? grabTableMetric("smape");
-  const accuracy = grab("ACCURACY") ?? grabKeyValue("accuracy") ?? grabKeyValue("accuracypercentage") ?? grabTableMetric("accuracy");
-  const rmse     = grab("RMSE") ?? grabKeyValue("rmse") ?? grabTableMetric("rmse");
-  const wape     = grab("WAPE") ?? grabKeyValue("wape") ?? grabTableMetric("wape");
-  const derivedAccuracy = accuracy !== null ? accuracy
-    : smape !== null ? Math.max(0, Math.min(100, 100 - smape))
-    : wape !== null ? Math.max(0, Math.min(100, 100 - (wape * 100)))
-    : null;
-  const derivedSmape = smape !== null ? smape : wape !== null ? wape * 100 : null;
-  return { smape: derivedSmape, accuracy: derivedAccuracy, rmse };
+  const smape = grab("SMAPE") ?? grabKeyValue("smape") ?? grabTableMetric("smape");
+  const wape  = grab("WAPE")  ?? grabKeyValue("wape")  ?? grabTableMetric("wape");
+  const rmse  = grab("RMSE")  ?? grabKeyValue("rmse")  ?? grabTableMetric("rmse");
+  // Return raw metrics only — no derived accuracy, no fallback conversions.
+  return { smape, wape, rmse };
 }
 
 function argValueFromArray(argsArray = [], names = []) {
@@ -324,10 +373,12 @@ function readResolvedEstimatorName(dirPath) {
   const metricsPath = path.join(dirPath, "metrics.csv");
   if (fs.existsSync(metricsPath)) {
     try {
-      const [, firstRow = ""] = fs.readFileSync(metricsPath, "utf8").trim().split(/\r?\n/);
-      if (firstRow) {
-        const parts = firstRow.split(",");
-        if (parts.length >= 7 && parts[6]) return String(parts[6]).trim();
+      const [headerRow = "", firstRow = ""] = fs.readFileSync(metricsPath, "utf8").trim().split(/\r?\n/);
+      if (headerRow && firstRow) {
+        const headers = headerRow.split(",").map((part) => part.trim().toLowerCase());
+        const values = firstRow.split(",");
+        const modelIdx = headers.findIndex((header) => header === "model" || header === "model_name");
+        if (modelIdx !== -1 && values[modelIdx]) return String(values[modelIdx]).trim();
       }
     } catch (_) {}
   }
@@ -368,16 +419,104 @@ function resolveActualModelNameFromLog(type, logText, fallbackName, jobCwd = "")
   return fallbackName;
 }
 
-function recordAccuracy(modelName, datasetName, smape, rmse, accuracy, jobId, trainJobId = null) {
-  if (accuracy === null && smape !== null) {
-    accuracy = parseFloat(Math.max(0, Math.min(100, 100 - smape)).toFixed(2));
+function looksLikeMetricValueName(value) {
+  return /^[-+]?\d+(?:\.\d+)?$/.test(String(value || "").trim());
+}
+
+function modelNameFromPath(modelPath) {
+  if (!modelPath) return "";
+  const cfg = loadModelConfig(modelPath);
+  if (cfg?.name && !looksLikeMetricValueName(cfg.name)) return cfg.name;
+  const base = path.basename(modelPath, path.extname(modelPath));
+  return looksLikeMetricValueName(base) ? "" : base;
+}
+
+function repairMetricModelName(modelName, jobId = null, fallbackPath = "") {
+  if (!looksLikeMetricValueName(modelName)) return modelName;
+  const job = jobId ? dbGet(`SELECT model_path FROM jobs WHERE id = ?`, [jobId]) : null;
+  const modelPath = job?.model_path || fallbackPath;
+  if (modelPath) {
+    const row = dbGet(`SELECT name FROM models WHERE path = ?`, [modelPath]);
+    if (row?.name && !looksLikeMetricValueName(row.name)) return row.name;
+    const fromPath = modelNameFromPath(modelPath);
+    if (fromPath) return fromPath;
   }
-  dbInsert(
-    `INSERT INTO accuracy (model_name, dataset_name, accuracypercentage, smape, rmse, job_id, train_job_id, recorded_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    [modelName, datasetName, accuracy, smape, rmse, jobId, trainJobId, Date.now()]
+  return modelName;
+}
+
+function isAirflowBackedJob(job = null) {
+  return !!job?.model_path && String(job.model_path).startsWith("airflow://");
+}
+
+function parseAirflowJobMeta(job = null) {
+  if (!job?.extra_args) return null;
+  try {
+    const parsed = JSON.parse(job.extra_args);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function airflowJobStatus(state = "") {
+  const normalized = String(state || "").toLowerCase();
+  if (normalized === "success") return "done";
+  if (normalized === "failed") return "failed";
+  if (normalized === "queued" || normalized === "running") return "running";
+  return normalized || "running";
+}
+
+function createAirflowBackedJob({ dagId, dagRunId, datasetName = "", description = "" }) {
+  return dbInsert(
+    `INSERT INTO jobs (type, model_name, model_path, dataset, extra_args, status, fail_reason, started_at)
+     VALUES (?,?,?,?,?,'running',?,?)`,
+    [
+      "pipeline",
+      dagId,
+      `airflow://${dagId}`,
+      datasetName,
+      JSON.stringify({ dag_id: dagId, dag_run_id: dagRunId }),
+      description,
+      Date.now(),
+    ]
   );
-  console.log(`[accuracy] model="${modelName}" dataset="${datasetName}" accuracy=${accuracy?.toFixed(2)}% smape=${smape?.toFixed(4)}`);
+}
+
+async function syncAirflowBackedJob(job) {
+  if (!isAirflowBackedJob(job)) return enrichJob(job);
+  const meta = parseAirflowJobMeta(job);
+  if (!meta?.dag_id || !meta?.dag_run_id) return enrichJob(job);
+
+  try {
+    const run = await airflowFetch(
+      `/dags/${encodeURIComponent(meta.dag_id)}/dagRuns/${encodeURIComponent(meta.dag_run_id)}`
+    );
+    const status = airflowJobStatus(run.state);
+    const startedAt = run.start_date ? Date.parse(run.start_date) : job.started_at;
+    const endedAt = run.end_date ? Date.parse(run.end_date) : null;
+    const durationMs = endedAt && startedAt ? Math.max(0, endedAt - startedAt) : (status === "running" ? Date.now() - startedAt : job.duration_ms);
+    const failReason = status === "failed"
+      ? `Airflow DAG ${meta.dag_id} failed`
+      : `Airflow DAG ${meta.dag_id} run ${meta.dag_run_id}`;
+
+    dbRun(
+      `UPDATE jobs SET status=?, started_at=?, ended_at=?, duration_ms=?, fail_reason=? WHERE id=?`,
+      [status, startedAt, endedAt, durationMs, failReason, job.id]
+    );
+    return enrichJob({ ...job, status, started_at: startedAt, ended_at: endedAt, duration_ms: durationMs, fail_reason: failReason });
+  } catch (e) {
+    return enrichJob({ ...job, fail_reason: job.fail_reason || `Airflow sync pending: ${e.message}` });
+  }
+}
+
+function recordAccuracy(modelName, datasetName, smape, wape, rmse, jobId, trainJobId = null) {
+  modelName = repairMetricModelName(modelName, jobId);
+  dbInsert(
+    `INSERT INTO accuracy (model_name, dataset_name, smape, wape, rmse, job_id, train_job_id, recorded_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [modelName, datasetName, smape ?? null, wape ?? null, rmse ?? null, jobId, trainJobId, Date.now()]
+  );
+  console.log(`[accuracy] model="${modelName}" dataset="${datasetName}" wape=${wape != null ? (wape * 100).toFixed(2) + '%' : 'null'} smape=${smape != null ? smape.toFixed(4) : 'null'} rmse=${rmse != null ? rmse.toFixed(4) : 'null'}`);
 }
 
 // ── MinIO ───────────────────────────────────────────────────────────────────────
@@ -439,6 +578,15 @@ function normalizeDatasetPathForJob(inputPath) {
 
 function csvHeaderColumns(filePath) {
   try {
+    if (path.extname(filePath).toLowerCase() === ".parquet") {
+      const result = spawnSync("python3", ["-c", [
+        "import json, sys",
+        "import pyarrow.parquet as pq",
+        "print(json.dumps(pq.read_schema(sys.argv[1]).names))",
+      ].join("; "), filePath], { encoding: "utf8", maxBuffer: 1024 * 1024 });
+      if (result.status === 0 && result.stdout) return JSON.parse(result.stdout);
+      return [];
+    }
     const fd = fs.openSync(filePath, "r");
     const buffer = Buffer.alloc(8192);
     const bytes = fs.readSync(fd, buffer, 0, buffer.length, 0);
@@ -665,6 +813,38 @@ const uploadModelFiles = multer({
   }
 });
 
+const DATASETS_ROOT = path.join(__dirname, "datasets");
+const ALLOWED_DATASET_EXTS = new Set([".csv", ".json", ".parquet", ".txt", ".tsv"]);
+
+const uploadDatasetStorage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    const name = String(req.body?.name || "").trim();
+    if (!name) return cb(new Error("name required"));
+    const datasetDir = path.join(DATASETS_ROOT, safeUploadName(name));
+    const rel = safeRelativePath(file.originalname);
+    if (!rel) return cb(new Error(`invalid path: ${file.originalname}`));
+    const destDir = path.join(datasetDir, path.dirname(rel));
+    if (!assertWithinRoot(datasetDir, destDir)) return cb(new Error(`invalid path: ${file.originalname}`));
+    try { fs.mkdirSync(destDir, { recursive: true }); } catch (e) { return cb(e); }
+    cb(null, destDir);
+  },
+  filename: (req, file, cb) => {
+    const rel = safeRelativePath(file.originalname);
+    if (!rel) return cb(new Error(`invalid path: ${file.originalname}`));
+    cb(null, path.basename(rel));
+  }
+});
+
+const uploadDatasetFiles = multer({
+  storage: uploadDatasetStorage,
+  limits: { files: 10000, fileSize: 10 * 1024 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const ext = path.extname(file.originalname || "").toLowerCase();
+    if (!ALLOWED_DATASET_EXTS.has(ext)) return cb(new Error(`unsupported dataset file type: ${file.originalname}`));
+    cb(null, true);
+  }
+});
+
 async function minioUpload(bucket, objectName, filePath) {
   await minioClient.fPutObject(bucket, objectName, filePath);
 }
@@ -804,10 +984,10 @@ async function runScheduledPipeline(modelId, datasetId, extraArgs = "", trainExt
     catch (e) { console.error(`[scheduler] could not read log:`, e.message); }
   }
 
-  const { smape, accuracy, rmse } = parseMetrics(logText);
-  if (smape !== null || accuracy !== null || rmse !== null) {
+  const { smape, wape, rmse } = parseMetrics(logText);
+  if (smape !== null || wape !== null || rmse !== null) {
     const runJobRow = dbGet(`SELECT model_name FROM jobs WHERE id = ?`, [runJobId]);
-    try { recordAccuracy(runJobRow?.model_name || model.name, dataset.name, smape, rmse, accuracy, runJobId, trainJobId); }
+    try { recordAccuracy(runJobRow?.model_name || model.name, dataset.name, smape, wape, rmse, runJobId, trainJobId); }
     catch (e) { console.error(`[scheduler] recordAccuracy failed:`, e.message); }
   }
 }
@@ -1002,11 +1182,12 @@ async function initDb() {
   try { db.run(`ALTER TABLE datasets ADD COLUMN test_path TEXT NOT NULL DEFAULT ''`); } catch (_) {}
   db.run(`CREATE TABLE IF NOT EXISTS accuracy (
     id INTEGER PRIMARY KEY AUTOINCREMENT, model_name TEXT NOT NULL, dataset_name TEXT NOT NULL,
-    accuracypercentage REAL, smape REAL, rmse REAL, job_id INTEGER NOT NULL,
+    accuracypercentage REAL, smape REAL, wape REAL, rmse REAL, job_id INTEGER NOT NULL,
     train_job_id INTEGER, recorded_at INTEGER NOT NULL)`);
   try { db.run(`ALTER TABLE accuracy ADD COLUMN smape REAL`); } catch (_) {}
   try { db.run(`ALTER TABLE accuracy ADD COLUMN rmse  REAL`); } catch (_) {}
   try { db.run(`ALTER TABLE accuracy ADD COLUMN accuracypercentage REAL`); } catch (_) {}
+  try { db.run(`ALTER TABLE accuracy ADD COLUMN wape  REAL`); } catch (_) {}
   db.run(`CREATE INDEX IF NOT EXISTS idx_accuracy_model ON accuracy(model_name)`);
   db.run(`CREATE INDEX IF NOT EXISTS idx_accuracy_time  ON accuracy(recorded_at DESC)`);
   db.run(`CREATE TABLE IF NOT EXISTS dag_registry (
@@ -1022,6 +1203,17 @@ async function initDb() {
     created_at   INTEGER NOT NULL
   )`);
   db.run(`CREATE INDEX IF NOT EXISTS idx_dag_registry ON dag_registry(dag_id)`);
+  db.run(`CREATE TABLE IF NOT EXISTS active_models (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    model_name   TEXT NOT NULL,
+    dataset_name TEXT NOT NULL,
+    bundle_path  TEXT NOT NULL,
+    train_job_id INTEGER NOT NULL,
+    hash_sha256  TEXT,
+    artifact_mtime_ms INTEGER,
+    promoted_at  INTEGER NOT NULL,
+    UNIQUE(model_name, dataset_name)
+  )`);
   persist();
   console.log("[db] ready →", DB_PATH);
 }
@@ -1086,19 +1278,8 @@ function repairStaleModelRows() {
   }
 }
 
-function migratePreferredModelRows() {
-  const chronoshPath = path.join(__dirname, "chronosh");
-  for (const row of dbAll(`SELECT * FROM models`)) {
-    const isLegacyChronosh = row.name === "chronosh" || row.path === chronoshPath;
-    if (isLegacyChronosh) {
-      dbRun(`DELETE FROM models WHERE id = ?`, [row.id]);
-    }
-  }
-}
-
 function discoverLocalModels() {
   repairStaleModelRows();
-  migratePreferredModelRows();
   const deleted = deletedModelLookup();
   const existing = dbAll(`SELECT * FROM models`);
   const existingNames = new Set(existing.map(row => row.name));
@@ -1192,7 +1373,9 @@ function parseProgress(text, jobId) {
 
 // ── Model config ────────────────────────────────────────────────────────────────
 function detectModelConfig(modelPath) {
-  if (!modelPath || !fs.existsSync(modelPath)) return null;
+  if (!modelPath) return null;
+  if (modelPath.startsWith("airflow://")) return "pipeline";
+  if (!fs.existsSync(modelPath)) return null;
   // Single .pkl file registered directly
   if (modelPath.endsWith(".pkl") || modelPath.endsWith(".joblib")) return "pkl";
   if (!fs.statSync(modelPath).isDirectory()) return null;
@@ -1207,6 +1390,14 @@ function detectModelConfig(modelPath) {
 function loadModelConfig(modelPath) {
   const kind = detectModelConfig(modelPath);
   if (!kind) return null;
+  if (kind === "pipeline") {
+    return {
+      name: modelPath.replace("airflow://", ""),
+      model_type: "pipeline",
+      train_script: "N/A",
+      run_script: "N/A",
+    };
+  }
   // Direct .pkl file — derive folder and use its train_wrapper / run_wrapper
   if (kind === "pkl") {
     const managed = ensureManagedPklModel(modelPath, path.basename(modelPath, path.extname(modelPath)));
@@ -1405,6 +1596,11 @@ function buildModelRequirements({ modelPath, datasetPath = "", extraArgs = "", a
     preflight: { ok: true, errors: [], warnings: [], suggested_args: [] },
   };
 
+  if (kind === "pipeline") {
+    req.requirements = { artifact_type: "pipeline" };
+    return req;
+  }
+
   if (cfg.model_type === "pkl") {
     const pklReq = inspectPklRequirements(primary);
     const explicitFeatureCols = argValue(args, ["--feature-cols", "--feature_cols"]);
@@ -1423,16 +1619,24 @@ function buildModelRequirements({ modelPath, datasetPath = "", extraArgs = "", a
     if (!pklReq.ok) {
       req.preflight.ok = false;
       req.preflight.errors.push(`Could not inspect model: ${pklReq.error}`);
-    } else if (!pklReq.features || !pklReq.features.length) {
-      req.preflight.ok = false;
-      req.preflight.errors.push("Could not infer required feature columns. Add a feature file or pass --feature-cols.");
-      req.preflight.suggested_args.push("--feature-file /path/to/feature_columns.csv");
     }
     if (!datasetPath) {
       req.preflight.ok = false;
-      req.preflight.errors.push("A CSV dataset is required for .pkl/.joblib models.");
+      req.preflight.errors.push("A CSV or Parquet dataset is required for .pkl/.joblib models.");
     } else {
-      const cols = path.extname(datasetPath).toLowerCase() === ".csv" ? csvHeaderColumns(datasetPath) : [];
+      const datasetExt = path.extname(datasetPath).toLowerCase();
+      let isM5Bundle = false;
+      if (fs.existsSync(datasetPath) && fs.statSync(datasetPath).isDirectory()) {
+        try { validateM5BundlePath(datasetPath); isM5Bundle = true; } catch (_) {}
+      }
+      const cols = [".csv", ".parquet"].includes(datasetExt) ? csvHeaderColumns(datasetPath) : [];
+      if (isM5Bundle) {
+        // M5 bundles are now supported via generic Train/Run using decoupled wrappers.
+        // We no longer block preflight.
+      } else if (![".csv", ".parquet"].includes(datasetExt)) {
+        req.preflight.ok = false;
+        req.preflight.errors.push("A CSV or Parquet dataset is required for .pkl/.joblib models.");
+      }
       const missing = (pklReq.features || []).filter(col => !cols.includes(col));
       req.dataset = {
         path: datasetPath,
@@ -1440,6 +1644,16 @@ function buildModelRequirements({ modelPath, datasetPath = "", extraArgs = "", a
         missing_feature_columns: missing,
         present_feature_count: (pklReq.features || []).length - missing.length,
       };
+      if ((!pklReq.features || !pklReq.features.length) && pklReq.n_features_in && cols.length) {
+        const inferred = cols.filter(col => !["target", "sales", "date", "d", "id"].includes(col));
+        if (inferred.length === Number(pklReq.n_features_in)) {
+          pklReq.features = inferred;
+          pklReq.feature_count = inferred.length;
+          pklReq.feature_source = "dataset_columns_matching_n_features_in";
+          req.dataset.missing_feature_columns = [];
+          req.dataset.present_feature_count = inferred.length;
+        }
+      }
       const featureCount = (pklReq.features || []).length;
       const presentCount = req.dataset.present_feature_count;
       const coverage = featureCount ? presentCount / featureCount : 0;
@@ -1447,25 +1661,27 @@ function buildModelRequirements({ modelPath, datasetPath = "", extraArgs = "", a
       const finetunedBundle = finetunedBundlePathForDataset(primary, datasetName);
       const hasUsableFinetunedBundle = finetunedBundleLooksUsable(finetunedBundle);
       if (missing.length && coverage < 0.6 && !hasUsableFinetunedBundle) {
-        req.preflight.warnings.push(
+        req.preflight.ok = false;
+        req.preflight.errors.push(
           `Dataset only provides ${presentCount}/${featureCount} required feature columns for this .pkl model. ` +
-          `This usually means the model expects engineered features or a finetuned bundle, and auto-filling may reduce prediction quality.`
+          `This model expects engineered features or a matching finetuned bundle, so auto-filling would produce misleading training or predictions.`
         );
-        if (!hasArg(args, ["--fill-missing-features", "--fill_missing_features"])) {
-          req.preflight.suggested_args.push("--fill-missing-features");
-        }
       } else if (missing.length && coverage < 0.6 && hasUsableFinetunedBundle) {
-        req.preflight.warnings.push(
-          `Dataset only provides ${presentCount}/${featureCount} raw .pkl feature columns, but a usable finetuned bundle exists for dataset '${datasetName}'.`
+        req.preflight.ok = false;
+        req.preflight.errors.push(
+          `Dataset only provides ${presentCount}/${featureCount} raw .pkl feature columns, but a usable finetuned bundle already exists for dataset '${datasetName}'. ` +
+          `Use that finetuned bundle instead of retraining or scoring against mostly missing features.`
         );
-        if (!hasArg(args, ["--fill-missing-features", "--fill_missing_features"])) {
-          req.preflight.suggested_args.push("--fill-missing-features");
-        }
       } else if (missing.length && !hasArg(args, ["--fill-missing-features", "--fill_missing_features"])) {
         req.preflight.warnings.push(`Dataset is missing ${missing.length} feature column(s): ${missing.join(", ")}. They will be auto-filled with defaults.`);
         // Auto-add --fill-missing-features so model_wrapper.py doesn't crash
         req.preflight.suggested_args.push("--fill-missing-features");
       }
+    }
+    if (pklReq.ok && (!pklReq.features || !pklReq.features.length)) {
+      req.preflight.ok = false;
+      req.preflight.errors.push("Could not infer required feature columns. Add a feature file, pass --feature-cols, or use a dataset whose non-target columns exactly match model.n_features_in_.");
+      req.preflight.suggested_args.push("--feature-file /path/to/feature_columns.csv");
     }
   } else {
     req.requirements = folderModelRequirements(modelPath, cfg, kind);
@@ -1499,6 +1715,21 @@ function assertModelPreflight({ modelPath, datasetPath = "", extraArgs = "" }, a
     }
   }
   return req;
+}
+
+function assertGenericDatasetFile(datasetPath, action = "run") {
+  if (!datasetPath) return;
+  if (fs.existsSync(datasetPath) && fs.statSync(datasetPath).isDirectory()) {
+    let isM5 = false;
+    try { validateM5BundlePath(datasetPath); isM5 = true; } catch (_) {}
+    if (isM5) {
+      throw new Error(
+        `Raw M5 bundle folders cannot be used with generic ${action}. ` +
+        `Use the M5 Pipeline for '${path.basename(datasetPath)}', or select an engineered feature dataset like m5_features_sample for Train/Run.`
+      );
+    }
+    throw new Error(`Generic ${action} requires a dataset file, not a directory: ${datasetPath}`);
+  }
 }
 
 // ── Recursive file collector ────────────────────────────────────────────────────
@@ -1608,14 +1839,15 @@ async function startJob(type, scriptPath, args, cwd, meta) {
       writeLogMinio(jobId, `\n[DONE] Duration: ${fmtMs(duration_ms)}\n`);
       const logText = require("fs").existsSync(lp) ? require("fs").readFileSync(lp, "utf8") : "";
       const finalModelName = resolveActualModelNameFromLog(type, logText, resolvedModelName, cwd);
-      dbRun(`UPDATE jobs SET status="done", model_name=?, exit_code=0, ended_at=?, duration_ms=? WHERE id=?`, [finalModelName, endedAt, duration_ms, jobId]);
+      const displayModelName = repairMetricModelName(finalModelName, jobId, meta.modelPath);
+      dbRun(`UPDATE jobs SET status="done", model_name=?, exit_code=0, ended_at=?, duration_ms=? WHERE id=?`, [displayModelName, endedAt, duration_ms, jobId]);
       
       if (!meta.fromPipeline && !recordedJobs.has(jobId)) {
         recordedJobs.add(jobId);
-        const { smape, accuracy, rmse } = parseMetrics(logText);
-        console.log(`[debug] parsed metrics — smape=${smape} rmse=${rmse} accuracy=${accuracy}`);
-        if (smape !== null || accuracy !== null || rmse !== null) {
-          try { recordAccuracy(finalModelName, meta.dataset, smape, rmse, accuracy, jobId, null); }
+        const { smape, wape, rmse } = parseMetrics(logText);
+        console.log(`[debug] parsed metrics — smape=${smape} wape=${wape} rmse=${rmse}`);
+        if (smape !== null || wape !== null || rmse !== null) {
+          try { recordAccuracy(displayModelName, meta.dataset, smape, wape, rmse, jobId, null); }
           catch (e) { console.error(`[accuracy] recordAccuracy failed:`, e.message); }
         }
       }
@@ -1630,17 +1862,23 @@ async function startJob(type, scriptPath, args, cwd, meta) {
           console.error(`[minio] forecast upload failed for job ${jobId}:`, e.message);
         }
       }
-      if (type === "train") {
+  if (type === "train") {
         try { await uploadFineTunedModel(meta.modelName, meta.modelPath, meta.dataset); }
         catch (e) { console.error(`[finetune] failed to upload finetuned model after train job ${jobId}:`, e.message); }
+        // Promote the newly trained artifact to active — reads active_model.json
+        // written by model_wrapper.py and upserts the active_models DB row.
+        try { await promoteTrainedModel(jobId, meta.dataset, meta.modelPath, cwd, logText, startedAt, meta.modelName); }
+        catch (e) { console.error(`[promote] promotion failed after train job ${jobId}:`, e.message); }
       }
     } else if (code !== null) {
       const reason = `Exited with code ${code}`;
-      dbRun(`UPDATE jobs SET status='failed', model_name=?, exit_code=?, fail_reason=?, ended_at=?, duration_ms=? WHERE id=?`, [resolvedModelName, code, reason, endedAt, duration_ms, jobId]);
+      const displayModelName = repairMetricModelName(resolvedModelName, jobId, meta.modelPath);
+      dbRun(`UPDATE jobs SET status='failed', model_name=?, exit_code=?, fail_reason=?, ended_at=?, duration_ms=? WHERE id=?`, [displayModelName, code, reason, endedAt, duration_ms, jobId]);
       writeLog(lp, `\n[ERROR] ${reason}. Duration: ${fmtMs(duration_ms)}\n`);
       writeLogMinio(jobId, `\n[ERROR] ${reason}. Duration: ${fmtMs(duration_ms)}\n`);
     } else {
-      dbRun(`UPDATE jobs SET status='cancelled', model_name=?, ended_at=?, duration_ms=? WHERE id=?`, [resolvedModelName, endedAt, duration_ms, jobId]);
+      const displayModelName = repairMetricModelName(resolvedModelName, jobId, meta.modelPath);
+      dbRun(`UPDATE jobs SET status='cancelled', model_name=?, ended_at=?, duration_ms=? WHERE id=?`, [displayModelName, endedAt, duration_ms, jobId]);
       writeLog(lp, `\n[CANCELLED] Duration: ${fmtMs(duration_ms)}\n`);
       writeLogMinio(jobId, `\n[CANCELLED] Duration: ${fmtMs(duration_ms)}\n`);
     }
@@ -1707,7 +1945,138 @@ function findForecastImage(jobId, modelPath, startedAt) {
   return null;
 }
 
+// ── Active-model promotion ──────────────────────────────────────────────────
+
+/**
+ * Parse the [ACTIVE_MODEL] tagged line emitted by model_wrapper.py.
+ * Returns the absolute bundle path or empty string.
+ */
+function parseActiveModelPath(logText) {
+  if (!logText) return "";
+  const m = logText.match(/^\[ACTIVE_MODEL\]\s+(.+)$/m);
+  return m ? m[1].trim() : "";
+}
+
+/**
+ * Read active_model.json from the finetuned dir and verify the bundle
+ * was actually written during the current job (mtime >= job startedAt).
+ * On success, upserts the active_models DB row.
+ * On failure, leaves any existing active_models row unchanged.
+ */
+async function promoteTrainedModel(jobId, datasetName, modelPath, cwd, logText, startedAt, launcherModelName) {
+  if (!datasetName) {
+    console.log(`[promote] no dataset name for job ${jobId}; skipping promotion.`);
+    return;
+  }
+
+  // Resolve the finetuned dir the same way train_wrapper / model_wrapper do
+  const safeDataset = safeDatasetDirName(datasetName);
+  const finetunedDir = path.join(cwd, "experiments", "finetuned", safeDataset);
+  const activeMetaPath = path.join(finetunedDir, "active_model.json");
+
+  if (!fs.existsSync(activeMetaPath)) {
+    // Try modelPath-relative dir (for models whose cwd != project root)
+    const alt = path.join(path.dirname(modelPath), "experiments", "finetuned", safeDataset, "active_model.json");
+    if (!fs.existsSync(alt)) {
+      console.warn(`[promote] active_model.json not found after job ${jobId}; skipping promotion.`);
+      return;
+    }
+  }
+
+  let meta;
+  try {
+    const metaFile = fs.existsSync(activeMetaPath) ? activeMetaPath
+      : path.join(path.dirname(modelPath), "experiments", "finetuned", safeDataset, "active_model.json");
+    meta = JSON.parse(fs.readFileSync(metaFile, "utf8"));
+  } catch (e) {
+    console.error(`[promote] could not read active_model.json after job ${jobId}: ${e.message}`);
+    return;
+  }
+
+  const bundlePath = meta.active_bundle_path || "";
+  if (!bundlePath || !fs.existsSync(bundlePath)) {
+    console.error(`[promote] active_model.json points to missing bundle: ${bundlePath}; skipping promotion.`);
+    return;
+  }
+
+  // Verification: bundle mtime must be >= job startedAt (proves fresh write)
+  const bundleStat = fs.statSync(bundlePath);
+  const bundleMtimeMs = Math.floor(bundleStat.mtimeMs);
+  if (bundleMtimeMs < startedAt - 5000) {  // 5 s grace for filesystem clock skew
+    console.error(
+      `[promote] bundle mtime ${bundleMtimeMs} is older than job start ${startedAt}; ` +
+      `artifact was not freshly written by job ${jobId}. Skipping promotion.`
+    );
+    return;
+  }
+
+  // Also cross-check with [ACTIVE_MODEL] log tag if present
+  const loggedPath = parseActiveModelPath(logText);
+  if (loggedPath && path.resolve(loggedPath) !== path.resolve(bundlePath)) {
+    console.warn(
+      `[promote] [ACTIVE_MODEL] log tag (${loggedPath}) differs from active_model.json ` +
+      `(${bundlePath}). Using active_model.json.`
+    );
+  }
+
+  // Use the original launcher model name, falling back to safeDatasetDirName
+  const modelName = launcherModelName || safeDatasetDirName(datasetName);
+
+  // Upsert the active_models row
+  dbRun(
+    `INSERT OR REPLACE INTO active_models
+       (model_name, dataset_name, bundle_path, train_job_id, hash_sha256, artifact_mtime_ms, promoted_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    [
+      modelName,
+      datasetName,
+      bundlePath,
+      jobId,
+      meta.artifact_hash_sha256 || null,
+      bundleMtimeMs,
+      Date.now(),
+    ]
+  );
+
+  console.log(
+    `[promote] job ${jobId} → active model promoted for model="${modelName}" ` +
+    `dataset="${datasetName}" bundle=${bundlePath} sha256=${(meta.artifact_hash_sha256 || "").slice(0, 12)}...`
+  );
+}
+
 // ── REST endpoints ──────────────────────────────────────────────────────────────
+
+app.get("/api/active-model", (req, res) => {
+  const { modelName, datasetName } = req.query;
+  if (!modelName || !datasetName) return res.status(400).json({ error: "modelName and datasetName required" });
+  
+  const row = dbGet(
+    `SELECT * FROM active_models WHERE model_name = ? AND dataset_name = ?`,
+    [modelName, datasetName]
+  );
+  if (!row) return res.status(404).json({ error: "No active model found for this model/dataset pair" });
+  
+  const modelRow = dbGet(`SELECT path FROM models WHERE name = ?`, [modelName]);
+  const isLatest = (() => {
+    if (!modelRow) return false;
+    const latestTrain = dbGet(
+      `SELECT id FROM jobs WHERE model_path = ? AND dataset = ? AND type = 'train' AND status = 'done' ORDER BY id DESC LIMIT 1`,
+      [modelRow.path, datasetName]
+    );
+    return latestTrain ? latestTrain.id === row.train_job_id : true;
+  })();
+  
+  res.json({
+    active_bundle_path: row.bundle_path,
+    source_train_job_id: row.train_job_id,
+    dataset_name: row.dataset_name,
+    artifact_hash_sha256: row.hash_sha256,
+    artifact_mtime_ms: row.artifact_mtime_ms,
+    promoted_at: row.promoted_at,
+    newly_produced_by_latest_job: isLatest
+  });
+});
+
 app.get("/api/models", (req, res) => {
   try { discoverLocalModels(); } catch (e) { console.warn(`[models] discovery failed: ${e.message}`); }
   res.json(dbAll(`SELECT * FROM models ORDER BY name ASC`));
@@ -1798,7 +2167,7 @@ app.get("/api/model-files", (req, res) => {
   if (!modelPath || !fs.existsSync(modelPath)) return res.json({ files: [], error: modelPath ? "Path not found" : null });
   // Path traversal protection — allow model roots and registered model paths
   const modelsRoots = modelRootCandidates({ includeMissing: true });
-  modelsRoots.push(__dirname); // models may live at project root (e.g. chronosh/)
+  modelsRoots.push(__dirname); // allow explicitly registered project-root model paths
   const registeredPaths = dbAll(`SELECT path FROM models`).map(r => r.path);
   const resolvedPath = path.resolve(modelPath);
   const withinKnownRoot = modelsRoots.some(root => resolvedPath.startsWith(path.resolve(root)))
@@ -1842,16 +2211,72 @@ app.get("/api/model-requirements", (req, res) => {
   }
 });
 
-app.get("/api/datasets", (req, res) => res.json(dbAll(`SELECT * FROM datasets ORDER BY name ASC`)));
+app.get("/api/datasets", (req, res) => {
+  const datasets = dbAll(`SELECT * FROM datasets ORDER BY name ASC`).map((row) => ({
+    ...row,
+    m5: datasetLooksLikeM5Bundle(row.path || ""),
+  }));
+  res.json(datasets);
+});
 app.get("/api/dataset-info", (req, res) => {
   const ds = dbGet(`SELECT * FROM datasets WHERE id = ?`, [parseInt(req.query.datasetId)]);
   if (!ds) return res.status(404).json({ error: "Dataset not found" });
   const isGluon = !ds.path;
-  res.json({ name: ds.name, path: ds.path || null, isGluon, type: isGluon ? "gluonts" : ds.path.endsWith(".csv") ? "csv" : ds.path.endsWith(".json") ? "json" : "unknown" });
+  res.json({ name: ds.name, path: ds.path || null, isGluon, type: isGluon ? "gluonts" : ds.path.endsWith(".csv") ? "csv" : ds.path.endsWith(".json") ? "json" : ds.path.endsWith(".parquet") ? "parquet" : "unknown" });
+});
+app.post("/api/datasets/upload", (req, res) => {
+  uploadDatasetFiles.array("files")(req, res, async (err) => {
+    if (err) return res.status(400).json({ error: err.message });
+
+    const name = String(req.body?.name || "").trim();
+    const mode = String(req.body?.mode || "auto").trim();
+    const files = req.files || [];
+    if (!name) return res.status(400).json({ error: "name required" });
+    if (!files.length) return res.status(400).json({ error: "no files uploaded" });
+
+    const existing = dbGet(`SELECT id FROM datasets WHERE name = ?`, [name]);
+    if (existing) return res.status(409).json({ error: "Dataset name already exists" });
+
+    const datasetDir = path.join(DATASETS_ROOT, safeUploadName(name));
+    const relativeFiles = collectFiles(datasetDir)
+      .map(fp => path.relative(datasetDir, fp).replace(/\\/g, "/"))
+      .filter(Boolean)
+      .sort();
+    const topLevelFiles = relativeFiles.filter(rel => !rel.includes("/"));
+    const isSingleFile = files.length === 1 && mode !== "folder";
+    const registeredPath = isSingleFile
+      ? path.join(datasetDir, path.basename(files[0].originalname))
+      : datasetDir;
+
+    try {
+      if (!fs.existsSync(registeredPath)) {
+        return res.status(500).json({ error: `Uploaded dataset path was not created: ${registeredPath}` });
+      }
+      dbRun(`INSERT INTO datasets (name, path, created_at) VALUES (?, ?, ?)`, [name, registeredPath, Date.now()]);
+      const row = dbGet(`SELECT * FROM datasets WHERE name = ?`, [name]);
+      const folderName = safeModelFolderName(name);
+      for (const fullPath of collectFiles(datasetDir)) {
+        const relative = path.relative(datasetDir, fullPath).replace(/\\/g, "/");
+        try { await minioUpload(BUCKETS.datasets, `${folderName}/${relative}`, fullPath); }
+        catch (e) { console.error(`[minio] dataset upload failed for ${relative}:`, e.message); }
+      }
+      let m5 = null;
+      if (!isSingleFile && topLevelFiles.length === M5_REQUIRED_FILES.size) {
+        try { m5 = validateM5BundlePath(datasetDir); } catch (_) {}
+      }
+      return res.status(201).json({ ok: true, dataset: row, files: relativeFiles, m5 });
+    } catch (e) {
+      return res.status(500).json({ error: e.message });
+    }
+  });
 });
 app.post("/api/datasets", async (req, res) => {
   const { name, path: dpath = "" } = req.body;
   if (!name) return res.status(400).json({ error: "name required" });
+  if (name === "m5_bundle") {
+    try { validateM5BundlePath(dpath); }
+    catch (e) { return res.status(400).json({ error: `m5_bundle is reserved for the M5 3-file folder. ${e.message}` }); }
+  }
   try {
     dbRun(`INSERT INTO datasets (name, path, created_at) VALUES (?, ?, ?)`, [name, dpath, Date.now()]);
     const row = dbGet(`SELECT * FROM datasets WHERE name = ?`, [name]);
@@ -1876,6 +2301,10 @@ app.post("/api/datasets", async (req, res) => {
 app.post("/api/datasets/upsert", (req, res) => {
   const { name, path: dpath = "" } = req.body;
   if (!name) return res.status(400).json({ error: "name required" });
+  if (name === "m5_bundle") {
+    try { validateM5BundlePath(dpath); }
+    catch (e) { return res.status(400).json({ error: `m5_bundle is reserved for the M5 3-file folder. ${e.message}` }); }
+  }
   const existing = dbGet(`SELECT * FROM datasets WHERE name = ?`, [name]);
   if (existing) {
     dbRun(`UPDATE datasets SET path = ? WHERE id = ?`, [dpath, existing.id]);
@@ -1894,6 +2323,10 @@ app.patch("/api/datasets/:id", (req, res) => {
   const id = parseInt(req.params.id);
   const ds = dbGet(`SELECT * FROM datasets WHERE id = ?`, [id]);
   if (!ds) return res.status(404).json({ error: "Dataset not found" });
+  if (ds.name === "m5_bundle" && req.body.path !== undefined) {
+    try { validateM5BundlePath(req.body.path); }
+    catch (e) { return res.status(400).json({ error: `m5_bundle is reserved for the M5 3-file folder. ${e.message}` }); }
+  }
   if (req.body.path      !== undefined) dbRun(`UPDATE datasets SET path=?      WHERE id=?`, [req.body.path,      id]);
   if (req.body.url       !== undefined) dbRun(`UPDATE datasets SET url=?       WHERE id=?`, [req.body.url,       id]);
   if (req.body.test_path !== undefined) dbRun(`UPDATE datasets SET test_path=? WHERE id=?`, [req.body.test_path, id]);
@@ -1911,7 +2344,7 @@ app.get("/api/dataset-files", (req, res) => {
 });
 
 app.post("/api/pipeline", async (req, res) => {
-  const { modelId, datasetId, table = "energy_consumption", gluontsName = "electricity" } = req.body;
+  const { modelId, datasetId, table = "energy_consumption", gluontsName = "electricity", mode = "train" } = req.body;
   if (!modelId) return res.status(400).json({ error: "modelId required" });
   const model   = dbGet(`SELECT * FROM models   WHERE id = ?`, [modelId]);
   const dataset = datasetId ? dbGet(`SELECT * FROM datasets WHERE id = ?`, [datasetId]) : null;
@@ -1921,21 +2354,28 @@ app.post("/api/pipeline", async (req, res) => {
   } catch (e) {
     return res.status(400).json({ error: e.message });
   }
-  const conf = { model_name: model.name, dataset_name: dataset ? dataset.name : "", table, gluonts_name: gluontsName };
+  const conf = { model_name: model.name, dataset_name: dataset ? dataset.name : "", table, gluonts_name: gluontsName, mode };
+  if (mode === "inference") {
+    const active = dbGet("SELECT * FROM active_models WHERE model_name = ? AND dataset_name = ?", [model.name, conf.dataset_name]);
+    if (!active || !fs.existsSync(active.bundle_path)) {
+      return res.status(400).json({ error: `No trained model bundle found for dataset "${conf.dataset_name}". Please run Training first.` });
+    }
+  }
   try {
-    const auth    = Buffer.from(`${AIRFLOW_USER}:${AIRFLOW_PASS}`).toString("base64");
-    const trigger = await fetch(`${AIRFLOW_URL}/api/v1/dags/launcher_pipeline/dagRuns`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "Authorization": `Basic ${auth}` },
-      body: JSON.stringify({ conf }),
+    const data = await triggerAirflowDag("launcher_pipeline", conf);
+    const jobId = createAirflowBackedJob({
+      dagId: "launcher_pipeline",
+      dagRunId: data.dag_run_id,
+      datasetName: dataset ? dataset.name : "",
+      description: `Airflow DAG launcher_pipeline run ${data.dag_run_id}`,
     });
-    if (!trigger.ok) { const err = await trigger.text(); return res.status(502).json({ error: `Airflow error: ${err}` }); }
-    const data = await trigger.json();
-    res.json({ ok: true, dagRunId: data.dag_run_id, conf });
-  } catch (e) { res.status(500).json({ error: `Could not reach Airflow at ${AIRFLOW_URL}: ${e.message}` }); }
+    res.json({ ok: true, dagRunId: data.dag_run_id, conf, jobId });
+  } catch (e) {
+    res.status(502).json({ error: e.message });
+  }
 });
 
-app.get("/api/jobs", (req, res) => {
+app.get("/api/jobs", async (req, res) => {
   const q = (req.query.search || "").trim(), like = `%${q}%`;
   const page  = Math.max(1, parseInt(req.query.page  || "1",   10) || 1);
   const limit = Math.min(200, Math.max(1, parseInt(req.query.limit || "200", 10) || 200));
@@ -1944,12 +2384,16 @@ app.get("/api/jobs", (req, res) => {
   const params = q ? [like, like, like, like] : [];
   const total  = (dbGet(`SELECT COUNT(*) AS cnt FROM jobs ${where}`, params) || {}).cnt || 0;
   const jobs   = dbAll(`SELECT * FROM jobs ${where} ORDER BY started_at DESC LIMIT ? OFFSET ?`, [...params, limit, offset]);
+  const syncedJobs = await Promise.all(jobs.map(j => {
+    if (isAirflowBackedJob(j)) return syncAirflowBackedJob(j);
+    return Promise.resolve(enrichJob({ ...j, duration_ms: procs.has(j.id) ? Date.now() - j.started_at : j.duration_ms }));
+  }));
   res.json({
-    jobs: jobs.map(j => enrichJob({ ...j, duration_ms: procs.has(j.id) ? Date.now() - j.started_at : j.duration_ms })),
+    jobs: syncedJobs,
     total, page, pageSize: limit, totalPages: total ? Math.ceil(total / limit) : 1,
   });
 });
-app.get("/api/jobs/:id", (req, res) => {
+app.get("/api/jobs/:id", async (req, res) => {
   const id  = parseInt(req.params.id);
   const job = dbGet(`SELECT * FROM jobs WHERE id = ?`, [id]);
   if (!job) return res.status(404).json({ error: "Not found" });
@@ -1957,7 +2401,10 @@ app.get("/api/jobs/:id", (req, res) => {
     const cfg = loadModelConfig(job.model_path);
     if (cfg) { job.train_script = cfg.train_script; job.run_script = cfg.run_script; job.dataset_param = cfg.dataset_param; job.model_type = cfg.model_type; }
   } catch (_) {}
-  res.json(enrichJob({ ...job, duration_ms: procs.has(id) ? Date.now() - job.started_at : job.duration_ms }));
+  const resolvedJob = isAirflowBackedJob(job)
+    ? await syncAirflowBackedJob(job)
+    : enrichJob({ ...job, duration_ms: procs.has(id) ? Date.now() - job.started_at : job.duration_ms });
+  res.json(resolvedJob);
 });
 app.get("/api/jobs/:id/log", async (req, res) => {
   const id = parseInt(req.params.id);
@@ -2087,16 +2534,11 @@ app.get("/api/accuracy/all", (req, res) => res.json(dbAll(
   `SELECT * FROM accuracy ORDER BY recorded_at DESC LIMIT 200`
 )));
 app.post("/api/accuracy", (req, res) => {
-  let { model_name, dataset_name, smape, rmse, accuracy, job_id, train_job_id } = req.body;
+  const { model_name, dataset_name, smape, wape, rmse, job_id, train_job_id } = req.body;
   if (!model_name || !dataset_name) return res.status(400).json({ error: "model_name and dataset_name required" });
-  if (accuracy === null || accuracy === undefined) {
-    accuracy = smape !== null && smape !== undefined
-      ? parseFloat(Math.max(0, Math.min(100, 100 - smape)).toFixed(2))
-      : 0;
-  }
   const insertedId = dbInsert(
-    `INSERT INTO accuracy (model_name, dataset_name, accuracypercentage, smape, rmse, job_id, train_job_id, recorded_at) VALUES (?,?,?,?,?,?,?,?)`,
-    [model_name, dataset_name, accuracy, smape ?? null, rmse ?? null, job_id, train_job_id ?? null, Date.now()]
+    `INSERT INTO accuracy (model_name, dataset_name, smape, wape, rmse, job_id, train_job_id, recorded_at) VALUES (?,?,?,?,?,?,?,?)`,
+    [model_name, dataset_name, smape ?? null, wape ?? null, rmse ?? null, job_id, train_job_id ?? null, Date.now()]
   );
   res.json({ ok: true, id: insertedId });
 });
@@ -2144,6 +2586,7 @@ app.post("/api/train", async (req, res) => {
     } else {
       return res.status(400).json({ error: "A dataset must be selected for training. Please select or upload a dataset." });
     }
+    assertGenericDatasetFile(datasetPath, "training");
     const cfg = loadModelConfig(modelPath);
     if (!cfg) return res.status(400).json({ error: "No recognised model config found" });
     if (!modelName) modelName = cfg.name;
@@ -2190,6 +2633,7 @@ app.post("/api/run", async (req, res) => {
       datasetPath = normalizeDatasetPathForJob(req.body.datasetPath);
       datasetName = path.parse(filename).name;
     }
+    assertGenericDatasetFile(datasetPath, "run");
     const cfg = loadModelConfig(modelPath);
     if (!cfg) return res.status(400).json({ error: "No recognised model config found" });
     if (!modelName) modelName = cfg.name;
@@ -2224,10 +2668,47 @@ app.post("/api/run", async (req, res) => {
       if (fs.existsSync(ftDir) && fs.readdirSync(ftDir).length > 0) args.push("--finetuned");
     }
     if (extraArgs.trim()) args.push(...extraArgs.trim().split(/\s+/));
+    // Inject explicit --model-bundle-path for decoupled inference resolution
+    if (datasetName) {
+      let bundlePath = null;
+      // Check active_models DB first
+      const activeRow = dbGet(
+        "SELECT bundle_path FROM active_models WHERE model_name = ? AND dataset_name = ?",
+        [modelName, datasetName]
+      );
+      if (activeRow?.bundle_path && fs.existsSync(activeRow.bundle_path)) {
+        bundlePath = activeRow.bundle_path;
+        console.log(`[launcher] injecting --model-bundle-path from active_models DB: ${bundlePath}`);
+      } else {
+        // Fallback: check for active_model.json on the filesystem
+        const activeJson = path.join(
+          jobCwd, "experiments", "finetuned",
+          safeDatasetDirName(datasetName), "active_model.json"
+        );
+        if (fs.existsSync(activeJson)) {
+          bundlePath = activeJson;
+          console.log(`[launcher] injecting --model-bundle-path from active_model.json: ${bundlePath}`);
+        }
+      }
+      if (bundlePath) {
+        args.push("--model-bundle-path", bundlePath);
+      }
+    }
     assertModelPreflight({ modelPath, datasetPath, extraArgs }, args);
     const jobId = await startJob("run", scriptPath, args, jobCwd, { modelName, modelPath: runtimeModelPath, dataset: datasetName, extraArgs });
     res.status(202).json({ ok: true, jobId });
   } catch (e) { res.status(400).json({ error: e.message }); }
+});
+
+app.post("/api/jobs/:id/forecast.png", express.raw({ type: "image/png", limit: "10mb" }), async (req, res) => {
+  const id = req.params.id;
+  try {
+    const objectName = `job_${id}/forecast.png`;
+    await minioClient.putObject(BUCKETS.outputs, objectName, req.body, req.body.length, { "Content-Type": "image/png" });
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 app.get("/api/jobs/:id/forecast.png", async (req, res) => {
@@ -2273,6 +2754,77 @@ app.get("/api/model-readme", (req, res) => {
   res.json({ readme: null });
 });
 
+// ── M5 Airflow orchestration endpoints ─────────────────────────────────────────
+
+app.post("/api/m5/trigger", async (req, res) => {
+  try {
+    const conf = { ...(req.body.conf || {}) };
+    if (req.body.datasetId) {
+      const ds = dbGet(`SELECT * FROM datasets WHERE id = ?`, [parseInt(req.body.datasetId)]);
+      if (!ds) return res.status(404).json({ error: "Dataset not found" });
+      validateM5BundlePath(ds.path);
+      conf.bundle_dir = ds.path;
+      conf.dataset_name = ds.name;
+    } else if (req.body.bundlePath || req.body.bundle_dir) {
+      const validated = validateM5BundlePath(req.body.bundlePath || req.body.bundle_dir);
+      conf.bundle_dir = validated.path;
+    } else if (!conf.bundle_dir) {
+      return res.status(400).json({ error: "datasetId, bundlePath, or conf.bundle_dir required" });
+    }
+    if (req.body.conf?.mode) conf.mode = req.body.conf.mode;
+    if (!conf.mode) conf.mode = "train";
+    if (conf.mode === "inference") {
+      const stateFile = m5StatePath();
+      if (!fs.existsSync(stateFile)) {
+        return res.status(400).json({ error: "No trained M5 model found. Please run Training first." });
+      }
+    }
+    conf.run_id = String(req.body.runId || conf.run_id || `m5_${Date.now()}`);
+    if (req.body.modelType && !conf.model_type) conf.model_type = req.body.modelType;
+    if (req.body.maxTrainRows && !conf.max_train_rows) conf.max_train_rows = String(req.body.maxTrainRows);
+    const data = await triggerAirflowDag(M5_DAG_ID, conf);
+    const jobId = createAirflowBackedJob({
+      dagId: M5_DAG_ID,
+      dagRunId: data.dag_run_id,
+      datasetName: conf.dataset_name || "m5_bundle",
+      description: `Airflow DAG ${M5_DAG_ID} run ${data.dag_run_id}`,
+    });
+    res.json({ ok: true, dag_id: M5_DAG_ID, dag_run_id: data.dag_run_id, conf, jobId });
+  } catch (e) {
+    res.status(502).json({ error: e.message });
+  }
+});
+
+app.get("/api/m5/status", (req, res) => {
+  try {
+    const stateFile = m5StatePath(req.query.modelsDir || "");
+    const state = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, "utf8")) : null;
+    res.json({
+      ok: true,
+      dag_id: M5_DAG_ID,
+      rollback_dag_id: M5_ROLLBACK_DAG_ID,
+      state_file: stateFile,
+      promoted: !!state?.active_version,
+      state,
+    });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+app.post("/api/m5/rollback", async (req, res) => {
+  try {
+    const conf = { ...(req.body.conf || {}) };
+    if (req.body.version && !conf.version) conf.version = String(req.body.version);
+    if (req.body.modelsDir && !conf.models_dir) conf.models_dir = String(req.body.modelsDir);
+    conf.run_id = String(req.body.runId || conf.run_id || `m5_rollback_${Date.now()}`);
+    const data = await triggerAirflowDag(M5_ROLLBACK_DAG_ID, conf);
+    res.json({ ok: true, dag_id: M5_ROLLBACK_DAG_ID, dag_run_id: data.dag_run_id, conf });
+  } catch (e) {
+    res.status(502).json({ error: e.message });
+  }
+});
+
 // ── Airflow endpoints ───────────────────────────────────────────────────────────
 
 app.get("/api/airflow/dags", async (req, res) => {
@@ -2292,7 +2844,7 @@ app.get("/api/airflow/dags", async (req, res) => {
 
     const enrichDag = (d, local, latest) => {
       const cfgEntry    = dagCfg[d.dag_id] || null;
-      const isHardcoded = local ? !!local.is_hardcoded : (d.dag_id === "eia_ingest" || d.dag_id === "launcher_pipeline");
+      const isHardcoded = local ? !!local.is_hardcoded : isSystemDagId(d.dag_id);
       const hasFile     = dagFilePaths(d.dag_id).some(fp => fs.existsSync(fp));
       const cron = cfgEntry?.schedule || local?.cron
         || (typeof d.schedule_interval === "object" ? d.schedule_interval?.value : d.schedule_interval)
@@ -2317,7 +2869,7 @@ app.get("/api/airflow/dags", async (req, res) => {
     const seen = new Set(), dags = [];
     for (const d of (airflowRes.dags || [])) {
       const local = localMap[d.dag_id] || null;
-      const isHardcoded = local ? !!local.is_hardcoded : (d.dag_id === "eia_ingest" || d.dag_id === "launcher_pipeline");
+      const isHardcoded = local ? !!local.is_hardcoded : isSystemDagId(d.dag_id);
       if (isHardcoded) { seen.add(d.dag_id); dags.push(enrichDag(d, local, latestRun[d.dag_id] || null)); continue; }
       if (local || dagFilePaths(d.dag_id).some(fp => fs.existsSync(fp))) {
         seen.add(d.dag_id); dags.push(enrichDag(d, local, latestRun[d.dag_id] || null));

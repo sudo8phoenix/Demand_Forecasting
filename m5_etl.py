@@ -1,0 +1,919 @@
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import sys
+import time
+import traceback
+from pathlib import Path
+from typing import Any
+
+import joblib
+import numpy as np
+import pandas as pd
+from sklearn.compose import ColumnTransformer
+from sklearn.ensemble import HistGradientBoostingRegressor, RandomForestRegressor
+from sklearn.impute import SimpleImputer
+from sklearn.metrics import mean_absolute_error, mean_squared_error
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder
+
+
+sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
+
+BASE_BUNDLE_FILES = {
+    "calendar.csv",
+    "sell_prices.csv",
+}
+TARGET_COLUMN = "sales"
+EXCLUDED_COLUMNS = ["sales", "date", "d", "id"]
+CATEGORICAL_COLUMNS = [
+    "item_id",
+    "dept_id",
+    "cat_id",
+    "store_id",
+    "state_id",
+    "weekday",
+    "event_name_1",
+    "event_type_1",
+    "event_name_2",
+    "event_type_2",
+]
+REQUIRED_FEATURES = [
+    "item_id",
+    "dept_id",
+    "cat_id",
+    "store_id",
+    "state_id",
+    "d_int",
+    "wm_yr_wk",
+    "weekday",
+    "wday",
+    "month",
+    "year",
+    "event_name_1",
+    "event_type_1",
+    "event_name_2",
+    "event_type_2",
+    "snap_CA",
+    "snap_TX",
+    "snap_WI",
+    "sell_price",
+    "sell_price_missing",
+    "day",
+    "week",
+    "quarter",
+    "is_weekend",
+    "is_event",
+    "snap",
+    "lag_7",
+    "lag_14",
+    "lag_28",
+    "lag_35",
+    "lag_42",
+    "lag_56",
+    "rmean_28_7",
+    "rstd_28_7",
+    "rmean_28_28",
+    "rstd_28_28",
+    "rmean_28_56",
+    "rstd_28_56",
+    "rmean_56_28",
+    "rstd_56_28",
+    "last_28_zero_ratio",
+    "price_max",
+    "price_min",
+    "price_mean",
+    "price_norm",
+    "price_momentum",
+]
+
+
+def log(event: str, **fields: Any) -> None:
+    print(json.dumps({"event": event, **fields}, sort_keys=True, default=str))
+
+
+def fail(message: str) -> None:
+    raise RuntimeError(message)
+
+
+def safe_name(value: str) -> str:
+    safe = "".join(ch for ch in str(value).strip() if ch.isalnum() or ch in {"-", "_"}).strip("-_")
+    return safe[:120] or "m5"
+
+
+def default_run_id() -> str:
+    return time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+
+
+def run_dir(args: argparse.Namespace) -> Path:
+    return Path(args.work_dir).resolve() / safe_name(args.run_id)
+
+
+def paths(args: argparse.Namespace) -> dict[str, Path]:
+    base = run_dir(args)
+    return {
+        "base": base,
+        "raw": base / "raw",
+        "transform": base / "transform",
+        "loaded": base / "loaded",
+        "versions": Path(args.models_dir).resolve() / "m5_versions",
+        "active_dir": Path(args.models_dir).resolve() / "m5_active",
+        "state": Path(args.models_dir).resolve() / "m5_active" / "state.json",
+    }
+
+
+def read_json(path: Path, default: Any) -> Any:
+    if not path.exists():
+        return default
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def write_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2, sort_keys=True, default=str), encoding="utf-8")
+    tmp.replace(path)
+
+
+def bundle_files(bundle_dir: Path) -> set[str]:
+    if not bundle_dir.exists():
+        fail(f"M5 bundle path does not exist: {bundle_dir}")
+    if not bundle_dir.is_dir():
+        fail(f"M5 bundle path must be a directory containing CSV files: {bundle_dir}")
+    return {p.name for p in bundle_dir.iterdir() if p.is_file()}
+
+
+def validate_bundle_dir(bundle_dir: Path) -> str:
+    found = bundle_files(bundle_dir)
+    missing = sorted(BASE_BUNDLE_FILES - found)
+    if missing:
+        fail(f"Invalid M5 bundle; missing required file(s): {', '.join(missing)}")
+    if "sales_train_evaluation.csv" in found:
+        sales_file = "sales_train_evaluation.csv"
+    elif "sales_train_validation.csv" in found:
+        sales_file = "sales_train_validation.csv"
+    else:
+        fail("Invalid M5 bundle; missing sales_train_evaluation.csv or sales_train_validation.csv")
+    log("m5_validate_bundle_ok", bundle_dir=str(bundle_dir), sales_file=sales_file, files=sorted(found))
+    return sales_file
+
+
+def extract(args: argparse.Namespace) -> None:
+    src = Path(args.bundle_dir).resolve()
+    sales_file = validate_bundle_dir(src)
+    raw = paths(args)["raw"]
+    raw.mkdir(parents=True, exist_ok=True)
+    files_to_copy = list(BASE_BUNDLE_FILES) + [sales_file]
+    for name in sorted(files_to_copy):
+        shutil.copy2(src / name, raw / name)
+    write_json(paths(args)["base"] / "extract_metadata.json", {
+        "source_bundle": str(src),
+        "run_id": args.run_id,
+        "files": sorted(files_to_copy),
+    })
+    log("m5_extract_complete", raw_dir=str(raw), source_bundle=str(src))
+
+
+def validate_bundle(args: argparse.Namespace) -> None:
+    raw = paths(args)["raw"]
+    validate_bundle_dir(raw if raw.exists() else Path(args.bundle_dir).resolve())
+
+
+def load_raw_frames(raw: Path) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, str]:
+    if not raw.exists():
+        raw = Path.cwd()
+    sales_file = validate_bundle_dir(raw)
+    calendar = pd.read_csv(raw / "calendar.csv")
+    prices = pd.read_csv(raw / "sell_prices.csv")
+    sales = pd.read_csv(raw / sales_file)
+    required_calendar = {"d", "date", "wm_yr_wk"}
+    required_prices = {"store_id", "item_id", "wm_yr_wk", "sell_price"}
+    required_sales = {"id", "item_id", "dept_id", "cat_id", "store_id", "state_id"}
+    for label, df, cols in [
+        ("calendar.csv", calendar, required_calendar),
+        ("sell_prices.csv", prices, required_prices),
+        (sales_file, sales, required_sales),
+    ]:
+        missing = sorted(cols - set(df.columns))
+        if missing:
+            fail(f"{label} missing required column(s): {', '.join(missing)}")
+    return calendar, prices, sales, sales_file
+
+
+def sales_day_columns(sales: pd.DataFrame) -> list[str]:
+    days = []
+    for col in sales.columns:
+        if col.startswith("d_"):
+            try:
+                day = int(col[2:])
+            except ValueError:
+                continue
+            if day >= 1000:
+                days.append((day, col))
+    if not days:
+        fail("sales_train_validation.csv has no usable d_1000+ sales columns.")
+    return [col for _, col in sorted(days)]
+
+
+def add_features(df: pd.DataFrame) -> pd.DataFrame:
+    df = df.sort_values(["id", "d_int"]).reset_index(drop=True)
+    df["date"] = pd.to_datetime(df["date"], errors="coerce")
+    if df["date"].isna().any():
+        fail("calendar join produced invalid or missing date values.")
+
+    df["sell_price_missing"] = df["sell_price"].isna().astype("int8")
+    group_price = df.groupby(["store_id", "item_id"], observed=True)["sell_price"]
+    df["sell_price"] = group_price.transform(lambda s: s.ffill().bfill())
+    df["sell_price"] = df["sell_price"].fillna(df["sell_price"].median()).fillna(0)
+
+    df["day"] = df["date"].dt.day.astype("int16")
+    df["week"] = df["date"].dt.isocalendar().week.astype("int16")
+    df["quarter"] = df["date"].dt.quarter.astype("int8")
+    df["is_weekend"] = df["date"].dt.dayofweek.isin([5, 6]).astype("int8")
+    event_cols = [col for col in ["event_name_1", "event_name_2"] if col in df.columns]
+    df["is_event"] = df[event_cols].notna().any(axis=1).astype("int8") if event_cols else 0
+
+    for col in ["snap_CA", "snap_TX", "snap_WI"]:
+        if col not in df.columns:
+            df[col] = 0
+    df["snap"] = np.select(
+        [df["state_id"].eq("CA"), df["state_id"].eq("TX"), df["state_id"].eq("WI")],
+        [df["snap_CA"], df["snap_TX"], df["snap_WI"]],
+        default=0,
+    )
+    df["snap"] = pd.to_numeric(df["snap"], errors="coerce").fillna(0).astype("int8")
+
+    sales_group = df.groupby("id", observed=True)["sales"]
+    for lag in [7, 14, 28, 35, 42, 56]:
+        df[f"lag_{lag}"] = sales_group.shift(lag)
+    for shift, window in [(28, 7), (28, 28), (28, 56), (56, 28)]:
+        shifted = sales_group.shift(shift)
+        df[f"rmean_{shift}_{window}"] = shifted.groupby(df["id"], observed=True).rolling(window).mean().reset_index(level=0, drop=True)
+        df[f"rstd_{shift}_{window}"] = shifted.groupby(df["id"], observed=True).rolling(window).std().reset_index(level=0, drop=True)
+    shifted = sales_group.shift(28)
+    df["last_28_zero_ratio"] = shifted.groupby(df["id"], observed=True).rolling(28).apply(lambda s: float((s == 0).mean()), raw=False).reset_index(level=0, drop=True)
+
+    store_item = df.groupby(["store_id", "item_id"], observed=True)["sell_price"]
+    if "price_max" not in df.columns:
+        df["price_max"] = store_item.transform("max")
+    if "price_min" not in df.columns:
+        df["price_min"] = store_item.transform("min")
+    if "price_mean" not in df.columns:
+        df["price_mean"] = store_item.transform("mean")
+    df["price_norm"] = df["sell_price"] / df["price_max"].replace(0, np.nan)
+    df["price_norm"] = df["price_norm"].replace([np.inf, -np.inf], np.nan).fillna(0)
+    shifted_price = store_item.shift(1)
+    df["price_momentum"] = (df["sell_price"] / shifted_price.replace(0, np.nan)) - 1.0
+    df["price_momentum"] = df["price_momentum"].replace([np.inf, -np.inf], np.nan).fillna(0.0)
+    return df
+
+
+def ordered_feature_list(df: pd.DataFrame) -> list[str]:
+    missing = [col for col in REQUIRED_FEATURES if col not in df.columns]
+    if missing:
+        fail(f"Feature contract missing required feature(s): {', '.join(missing)}")
+    return list(REQUIRED_FEATURES)
+
+
+def price_aggregates(prices: pd.DataFrame) -> pd.DataFrame:
+    store_item = prices.groupby(["store_id", "item_id"], observed=True)["sell_price"].agg(
+        price_max="max",
+        price_min="min",
+        price_mean="mean",
+    ).reset_index()
+    return store_item
+
+
+def transform_sales_chunk(
+    sales_chunk: pd.DataFrame,
+    day_cols: list[str],
+    calendar: pd.DataFrame,
+    prices: pd.DataFrame,
+    price_aggs: pd.DataFrame,
+) -> tuple[pd.DataFrame, int]:
+    id_cols = ["id", "item_id", "dept_id", "cat_id", "store_id", "state_id"]
+    long_sales = sales_chunk[id_cols + day_cols].melt(id_vars=id_cols, value_vars=day_cols, var_name="d", value_name="sales")
+    long_sales["d_int"] = long_sales["d"].str.extract(r"d_(\d+)").astype("int32")
+    long_sales["sales"] = pd.to_numeric(long_sales["sales"], errors="coerce").fillna(0).astype("float32")
+
+    df = long_sales.merge(calendar, on="d", how="left", validate="many_to_one")
+    if df["wm_yr_wk"].isna().any():
+        fail("calendar.csv does not cover every sales d_* key.")
+    df = df.merge(prices, on=["store_id", "item_id", "wm_yr_wk"], how="left")
+    df = df.merge(price_aggs, on=["store_id", "item_id"], how="left")
+    pre_drop_rows = len(df)
+    df = add_features(df)
+    df = df.dropna(subset=["lag_28", "rmean_28_7", "rmean_28_28"]).reset_index(drop=True)
+    for col in CATEGORICAL_COLUMNS:
+        if col in df.columns:
+            df[col] = df[col].fillna("missing").astype(str)
+    for col in REQUIRED_FEATURES:
+        if col not in df.columns:
+            fail(f"Transform contract missing required feature: {col}")
+    keep = [col for col in ["id", "d", "date", TARGET_COLUMN, *REQUIRED_FEATURES] if col in df.columns]
+    return df[keep], pre_drop_rows
+
+
+def transform(args: argparse.Namespace) -> None:
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    p = paths(args)
+    raw = p["raw"] if p["raw"].exists() else Path(args.bundle_dir).resolve()
+    calendar, prices, sales, sales_file = load_raw_frames(raw)
+    day_cols = sales_day_columns(sales)
+    log("m5_transform_start", series_rows=len(sales), day_columns=len(day_cols))
+    transform_dir = p["transform"]
+    transform_dir.mkdir(parents=True, exist_ok=True)
+    parquet_path = transform_dir / "m5_training.parquet"
+    metadata_path = transform_dir / "m5_metadata.json"
+    if parquet_path.exists():
+        parquet_path.unlink()
+
+    price_aggs = price_aggregates(prices)
+    chunk_size = max(1, int(args.transform_chunk_series))
+    writer = None
+    features = None
+    dtypes = None
+    pre_drop_rows = 0
+    post_drop_rows = 0
+    d_min = d_max = date_min = date_max = None
+    d_int_min = d_int_max = None
+    try:
+        for start in range(0, len(sales), chunk_size):
+            chunk = sales.iloc[start:start + chunk_size].copy()
+            df, chunk_pre_drop = transform_sales_chunk(chunk, day_cols, calendar, prices, price_aggs)
+            if df.empty:
+                continue
+            chunk_features = ordered_feature_list(df)
+            if features is None:
+                features = chunk_features
+                dtypes = {col: str(dtype) for col, dtype in df.dtypes.items()}
+            elif chunk_features != features:
+                fail(f"Feature contract order changed in transform chunk starting at series row {start}.")
+            table = pa.Table.from_pandas(df, preserve_index=False)
+            if writer is None:
+                writer = pq.ParquetWriter(parquet_path, table.schema)
+            writer.write_table(table)
+            pre_drop_rows += int(chunk_pre_drop)
+            post_drop_rows += int(len(df))
+            d_min = df["d"].min() if d_min is None else min(d_min, df["d"].min())
+            d_max = df["d"].max() if d_max is None else max(d_max, df["d"].max())
+            d_int_min = int(df["d_int"].min()) if d_int_min is None else min(d_int_min, int(df["d_int"].min()))
+            d_int_max = int(df["d_int"].max()) if d_int_max is None else max(d_int_max, int(df["d_int"].max()))
+            date_min = df["date"].min() if date_min is None else min(date_min, df["date"].min())
+            date_max = df["date"].max() if date_max is None else max(date_max, df["date"].max())
+            log("m5_transform_chunk_complete", start_series=start, series=len(chunk), rows=len(df))
+    finally:
+        if writer is not None:
+            writer.close()
+
+    if post_drop_rows == 0 or not parquet_path.exists():
+        fail("M5 transform produced no rows after dropping lag warm-up rows.")
+    if features is None:
+        fail("M5 transform could not establish a feature contract.")
+    metadata = {
+        "run_id": args.run_id,
+        "target_column": TARGET_COLUMN,
+        "excluded_columns": EXCLUDED_COLUMNS,
+        "feature_list": features,
+        "required_features": REQUIRED_FEATURES,
+        "categorical_columns": [col for col in CATEGORICAL_COLUMNS if col in features],
+        "dtypes": dtypes,
+        "source_files": sorted(list(BASE_BUNDLE_FILES) + [sales_file]),
+        "row_counts": {
+            "sales_wide_rows": int(len(sales)),
+            "pre_drop_rows": int(pre_drop_rows),
+            "post_drop_rows": int(post_drop_rows),
+        },
+        "d_range": {"min": str(d_min), "max": str(d_max)},
+        "d_int_range": {"min": int(d_int_min), "max": int(d_int_max)},
+        "date_range": {"min": str(date_min.date()), "max": str(date_max.date())},
+        "artifact": str(parquet_path),
+    }
+    write_json(metadata_path, metadata)
+    log("m5_transform_complete", parquet=str(parquet_path), rows=post_drop_rows, features=len(features))
+
+
+def load(args: argparse.Namespace) -> None:
+    p = paths(args)
+    src_parquet = p["transform"] / "m5_training.parquet"
+    src_meta = p["transform"] / "m5_metadata.json"
+    if not src_parquet.exists() or not src_meta.exists():
+        fail("Transform artifacts are missing; run transform before load.")
+    loaded = p["loaded"]
+    loaded.mkdir(parents=True, exist_ok=True)
+    canonical = loaded / "canonical_m5_training.parquet"
+    metadata = loaded / "canonical_m5_metadata.json"
+    shutil.copy2(src_parquet, canonical)
+    meta = read_json(src_meta, {})
+    meta["canonical_artifact"] = str(canonical)
+    write_json(metadata, meta)
+    rows = len(pd.read_parquet(canonical, columns=[TARGET_COLUMN]))
+    log("m5_load_complete", canonical=str(canonical), metadata=str(metadata), rows=rows)
+
+
+def loaded_artifacts(args: argparse.Namespace) -> tuple[Path, Path, dict[str, Any]]:
+    loaded = paths(args)["loaded"]
+    parquet_path = loaded / "canonical_m5_training.parquet"
+    metadata_path = loaded / "canonical_m5_metadata.json"
+    if not parquet_path.exists() or not metadata_path.exists():
+        fail("Canonical M5 loaded artifact is missing; run load first.")
+    metadata = read_json(metadata_path, {})
+    return parquet_path, metadata_path, metadata
+
+
+def load_training_frame(parquet_path: Path, max_rows: int) -> pd.DataFrame:
+    if max_rows <= 0:
+        return pd.read_parquet(parquet_path)
+
+    import pyarrow.dataset as ds
+
+    dataset = ds.dataset(parquet_path, format="parquet")
+    counts: dict[int, int] = {}
+    total_rows = 0
+    for batch in dataset.to_batches(columns=["d_int"], batch_size=250_000):
+        values = batch.column(0).to_numpy(zero_copy_only=False)
+        if values.size == 0:
+            continue
+        uniq, freq = np.unique(values, return_counts=True)
+        for day, count in zip(uniq.tolist(), freq.tolist()):
+            counts[int(day)] = counts.get(int(day), 0) + int(count)
+        total_rows += int(values.size)
+
+    if total_rows <= max_rows:
+        return pd.read_parquet(parquet_path)
+
+    running = 0
+    cutoff_d_int = None
+    for day in sorted(counts.keys(), reverse=True):
+        running += counts[day]
+        if running >= max_rows:
+            cutoff_d_int = int(day)
+            break
+
+    if cutoff_d_int is None:
+        return pd.read_parquet(parquet_path)
+
+    df = pd.read_parquet(parquet_path, filters=[("d_int", ">=", cutoff_d_int)])
+    if len(df) > max_rows:
+        # Preserve the current behavior by trimming after we narrow to recent days.
+        df = df.sort_values(["d_int", "id"]).tail(max_rows).reset_index(drop=True)
+    return df
+
+
+def validate_contract(args: argparse.Namespace) -> None:
+    parquet_path, _, metadata = loaded_artifacts(args)
+    if metadata.get("target_column") != TARGET_COLUMN:
+        fail(f"Metadata target_column must be {TARGET_COLUMN!r}.")
+    features = metadata.get("feature_list")
+    if not isinstance(features, list) or not features:
+        fail("Metadata feature_list must be a non-empty ordered list.")
+    required_missing = [col for col in REQUIRED_FEATURES if col not in features]
+    if required_missing:
+        fail(f"Feature contract missing required feature(s): {', '.join(required_missing)}")
+    forbidden = [col for col in EXCLUDED_COLUMNS if col in features]
+    if forbidden:
+        fail(f"Feature contract incorrectly includes excluded column(s): {', '.join(forbidden)}")
+    import pyarrow.parquet as pq
+    columns = pq.read_schema(parquet_path).names
+    expected_features = [col for col in columns if col not in EXCLUDED_COLUMNS]
+    if features != expected_features:
+        fail("Feature contract order mismatch between metadata and canonical Parquet.")
+    log("m5_validate_contract_ok", features=len(features), parquet=str(parquet_path))
+
+
+def build_estimator(args: argparse.Namespace) -> Any:
+    model_type = args.model_type
+    random_state = args.random_state
+    
+    lr = args.learning_rate
+    n_est = args.n_estimators
+    max_d = args.max_depth
+    
+    if model_type == "lightgbm":
+        try:
+            from lightgbm import LGBMRegressor
+        except ImportError as exc:
+            fail("LightGBM is not installed in the launcher container; rebuild after installing dependencies or use --model-type hist_gradient_boosting.")
+        
+        lgbm_kwargs = {
+            "objective": "tweedie",
+            "tweedie_variance_power": 1.1,
+            "n_estimators": n_est if n_est is not None else 900,
+            "learning_rate": lr if lr is not None else 0.035,
+            "num_leaves": args.num_leaves if args.num_leaves is not None else 96,
+            "max_depth": max_d if max_d is not None else -1,
+            "min_child_samples": 80,
+            "subsample": 0.8,
+            "colsample_bytree": 0.8,
+            "reg_alpha": 0.1,
+            "reg_lambda": 0.1,
+            "random_state": random_state,
+            "n_jobs": -1,
+            "verbosity": -1
+        }
+        return LGBMRegressor(**lgbm_kwargs)
+        
+    if model_type == "random_forest":
+        return RandomForestRegressor(
+            n_estimators=n_est if n_est is not None else 300,
+            max_depth=max_d if max_d is not None else 18,
+            min_samples_leaf=2,
+            random_state=random_state,
+            n_jobs=-1
+        )
+        
+    return HistGradientBoostingRegressor(
+        max_iter=n_est if n_est is not None else 300,
+        learning_rate=lr if lr is not None else 0.05,
+        max_depth=max_d,
+        random_state=random_state
+    )
+
+
+from sklearn.preprocessing import OrdinalEncoder
+
+def tree_categorical_encoder() -> OrdinalEncoder:
+    return OrdinalEncoder(handle_unknown="use_encoded_value", unknown_value=-1)
+
+
+def train(args: argparse.Namespace) -> None:
+    validate_contract(args)
+    parquet_path, _, metadata = loaded_artifacts(args)
+    max_rows = int(args.max_train_rows or 0)
+    df = load_training_frame(parquet_path, max_rows)
+    features = metadata["feature_list"]
+    if [col for col in df.columns if col not in EXCLUDED_COLUMNS] != features:
+        fail("Training refused canonical artifact because feature order does not match metadata.")
+    missing = [col for col in features + [TARGET_COLUMN] if col not in df.columns]
+    if missing:
+        fail(f"Training artifact missing column(s): {', '.join(missing)}")
+
+    if max_rows > 0 and len(df) > max_rows:
+        df = df.sort_values(["d_int", "id"]).tail(max_rows).reset_index(drop=True)
+        log("m5_train_sampled_tail", max_train_rows=max_rows)
+        print(f"WARNING: --max-train-rows is {max_rows}, which aggressively truncates history.")
+
+    valid_days = 28
+    max_d_int = df["d_int"].max()
+    validation_start = max_d_int - valid_days + 1
+    if validation_start <= df["d_int"].min():
+        fail("Training artifact does not have enough days for a 28-day train/validation split.")
+    
+    train_mask = df["d_int"] < validation_start
+    valid_mask = df["d_int"] >= validation_start
+    train_df = df[train_mask]
+    valid_df = df[valid_mask]
+
+    cat_cols = [col for col in metadata.get("categorical_columns", []) if col in features]
+    num_cols = [col for col in features if col not in cat_cols]
+    preprocessor = ColumnTransformer(
+        transformers=[
+            ("cat", tree_categorical_encoder(), cat_cols),
+            ("num", SimpleImputer(strategy="median"), num_cols),
+        ],
+        remainder="drop",
+    )
+    model = None
+    active_path = paths(args)["active_dir"] / "model.joblib"
+    if active_path.exists():
+        try:
+            bundle = joblib.load(active_path)
+            base_model = bundle.get("model") or bundle.get("estimator")
+            if base_model:
+                import sys
+                from pathlib import Path
+                # model_wrapper.py is in the same directory
+                sys.path.append(str(Path(__file__).parent))
+                from model_wrapper import continue_fitted_estimator
+                
+                log("m5_train_continue", active_model=str(active_path))
+                model, continuation_mode = continue_fitted_estimator(base_model, train_df[features], train_df[TARGET_COLUMN])
+                log("m5_train_start", rows=len(df), train_rows=len(train_df), validation_rows=len(valid_df), features=len(features), continuation_mode=continuation_mode)
+        except Exception as e:
+            print(f"WARNING: Could not continue from active model: {e}. Building new model.")
+            
+    if model is None:
+        model = Pipeline([
+            ("preprocessor", preprocessor),
+            ("estimator", build_estimator(args)),
+        ])
+        log("m5_train_start", rows=len(df), train_rows=len(train_df), validation_rows=len(valid_df), features=len(features), model_type=args.model_type)
+        model.fit(train_df[features], train_df[TARGET_COLUMN])
+    preds = model.predict(valid_df[features])
+    rmse = float(np.sqrt(mean_squared_error(valid_df[TARGET_COLUMN], preds)))
+    mae = float(mean_absolute_error(valid_df[TARGET_COLUMN], preds))
+    
+    actual_arr = valid_df[TARGET_COLUMN].to_numpy(dtype=float)
+    pred_arr = np.asarray(preds, dtype=float)
+    abs_err = np.abs(actual_arr - pred_arr)
+    actual_abs_sum = float(np.sum(np.abs(actual_arr)))
+    # True WAPE is sum(|A-F|) / sum(|A|). We guard only against a zero-denominator edge case.
+    wape = float(np.sum(abs_err) / max(actual_abs_sum, 1e-9))
+    sum_abs = np.abs(actual_arr) + np.abs(pred_arr)
+    smape = float(np.mean(200.0 * abs_err / np.maximum(sum_abs, 1e-9)))
+    
+    accuracy = max(0.0, min(100.0, 100.0 - (wape * 100.0)))
+
+    version = safe_name(args.version or args.run_id)
+    version_dir = paths(args)["versions"] / version
+    version_dir.mkdir(parents=True, exist_ok=True)
+    
+    # Generate prediction graph
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        plt.rcParams.update({
+            "figure.facecolor": "#0f141b",
+            "axes.facecolor": "#0f141b",
+            "axes.edgecolor": "#253041",
+            "axes.labelcolor": "#cdd6e0",
+            "axes.titlecolor": "#f3f7fb",
+            "xtick.color": "#8da2b8",
+            "ytick.color": "#8da2b8",
+            "text.color": "#cdd6e0",
+            "font.size": 10,
+        })
+
+        fig, ax = plt.subplots(figsize=(11.5, 4.8))
+        fig.patch.set_facecolor("#0f141b")
+        ax.set_facecolor("#0f141b")
+        history_size = min(3 * 28, len(train_df))
+        if history_size > 0:
+            hist_df = train_df.groupby("d_int")[TARGET_COLUMN].mean().tail(history_size)
+            ax.plot(
+                hist_df.index,
+                hist_df.values,
+                color="#6f94ad",
+                linewidth=1.8,
+                alpha=0.95,
+                label="History",
+            )
+        
+        valid_mean = valid_df.groupby("d_int")[TARGET_COLUMN].mean()
+        # To get prediction means by day, we need to associate preds with valid_df
+        valid_df_copy = valid_df.copy()
+        valid_df_copy["preds"] = pred_arr
+        pred_mean = valid_df_copy.groupby("d_int")["preds"].mean()
+
+        ax.plot(
+            valid_mean.index,
+            valid_mean.values,
+            color="#d6dee8",
+            linewidth=2.0,
+            alpha=0.72,
+            label="Actual",
+        )
+        ax.plot(
+            pred_mean.index,
+            pred_mean.values,
+            color="#19d3ff",
+            linewidth=2.6,
+            label="Prediction",
+        )
+
+        overlap = valid_mean.index.intersection(pred_mean.index)
+        if len(overlap) > 0:
+            ax.fill_between(
+                overlap.to_numpy(),
+                valid_mean.loc[overlap].to_numpy(),
+                pred_mean.loc[overlap].to_numpy(),
+                color="#19d3ff",
+                alpha=0.08,
+            )
+
+        ax.set_title("M5 Validation Forecast", loc="left", fontsize=18, fontweight="bold", pad=12)
+        ax.text(
+            0.0,
+            1.02,
+            "Averaged across all series over the 28-day validation horizon",
+            transform=ax.transAxes,
+            fontsize=10,
+            color="#8da2b8",
+        )
+        ax.text(
+            0.995,
+            1.02,
+            f"WAPE {wape * 100:.1f}%   SMAPE {smape:.1f}   RMSE {rmse:.2f}",
+            transform=ax.transAxes,
+            ha="right",
+            va="bottom",
+            fontsize=10,
+            color="#cdd6e0",
+            bbox={"boxstyle": "round,pad=0.35", "facecolor": "#141b24", "edgecolor": "#253041", "alpha": 0.95},
+        )
+        ax.grid(True, axis="y", color="#253041", alpha=0.7, linewidth=0.8)
+        ax.grid(False, axis="x")
+        ax.set_xlabel("Day Index")
+        ax.set_ylabel("Mean Sales")
+        for spine in ax.spines.values():
+            spine.set_color("#253041")
+            spine.set_linewidth(1.0)
+        legend = ax.legend(
+            loc="upper left",
+            frameon=True,
+            facecolor="#141b24",
+            edgecolor="#253041",
+            framealpha=0.95,
+            fontsize=10,
+        )
+        for text in legend.get_texts():
+            text.set_color("#e7edf4")
+        plt.tight_layout()
+        plt.savefig(version_dir / "forecast.png", dpi=140, bbox_inches="tight")
+        plt.close()
+    except Exception as e:
+        print(f"Failed to generate forecast graph: {e}")
+    bundle = {
+        "model": model,
+        "feature_list": features,
+        "target_column": TARGET_COLUMN,
+        "excluded_columns": EXCLUDED_COLUMNS,
+        "categorical_columns": cat_cols,
+        "metadata": metadata,
+    }
+    joblib.dump(bundle, version_dir / "model.joblib")
+    metrics = {
+        "rmse": rmse,
+        "mae": mae,
+        "wape": wape,
+        "smape": smape,
+        "accuracy": accuracy,
+        "train_rows": int(len(train_df)),
+        "validation_rows": int(len(valid_df)),
+    }
+    write_json(version_dir / "model_metadata.json", {
+        "version": version,
+        "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "run_id": args.run_id,
+        "feature_list": features,
+        "target_column": TARGET_COLUMN,
+        "excluded_columns": EXCLUDED_COLUMNS,
+        "categorical_columns": cat_cols,
+        "canonical_artifact": str(parquet_path),
+        "metrics": metrics,
+    })
+    log("m5_train_complete", version=version, artifact=str(version_dir / "model.joblib"), **metrics)
+    print(f"[WAPE]     {wape:.6f}")
+    print(f"[SMAPE]    {smape:.4f}")
+    print(f"[RMSE]     {rmse:.4f}")
+    print(f"[ACCURACY] {accuracy:.2f}")
+
+
+def load_version_bundle(args: argparse.Namespace) -> tuple[str, Path, dict[str, Any], dict[str, Any]]:
+    version = safe_name(args.version or args.run_id)
+    version_dir = paths(args)["versions"] / version
+    model_path = version_dir / "model.joblib"
+    meta_path = version_dir / "model_metadata.json"
+    if not model_path.exists() or not meta_path.exists():
+        fail(f"Version artifact is missing for {version}: {version_dir}")
+    return version, model_path, read_json(meta_path, {}), joblib.load(model_path)
+
+
+def smoke_test(args: argparse.Namespace) -> None:
+    validate_contract(args)
+    parquet_path, _, metadata = loaded_artifacts(args)
+    version, model_path, model_meta, bundle = load_version_bundle(args)
+    if bundle.get("feature_list") != metadata.get("feature_list"):
+        fail("Smoke test refused model because feature contract does not match canonical artifact.")
+    import pyarrow.parquet as pq
+    pf = pq.ParquetFile(parquet_path)
+    sample_rows = max(1, min(10, int(args.smoke_rows)))
+    feature_list = bundle["feature_list"]
+    # Read only a tiny batch so the smoke test stays memory-safe even when the
+    # canonical artifact is stored in large row groups.
+    batch = next(pf.iter_batches(batch_size=sample_rows, columns=feature_list))
+    df = batch.to_pandas().head(sample_rows)
+    preds = bundle["model"].predict(df[feature_list])
+    if len(preds) != len(df) or not np.all(np.isfinite(preds)):
+        fail("Smoke inference failed: predictions are missing or non-finite.")
+    log("m5_smoke_test_ok", version=version, model=str(model_path), rows=len(df), prediction_min=float(np.min(preds)), prediction_max=float(np.max(preds)))
+
+
+def promote_model(args: argparse.Namespace) -> None:
+    smoke_test(args)
+    version, model_path, model_meta, _ = load_version_bundle(args)
+    p = paths(args)
+    state = read_json(p["state"], {"active_version": None, "previous_active_version": None, "history": []})
+    previous = state.get("active_version")
+    state.update({
+        "active_version": version,
+        "previous_active_version": previous,
+        "active_model_path": str(model_path),
+        "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    })
+    history = state.get("history") if isinstance(state.get("history"), list) else []
+    history.append({"event": "promote", "version": version, "previous": previous, "at": state["updated_at"]})
+    state["history"] = history[-50:]
+    write_json(p["state"], state)
+    shutil.copy2(model_path, p["active_dir"] / "model.joblib")
+    write_json(p["active_dir"] / "model_metadata.json", model_meta)
+    log("m5_promote_complete", version=version, previous_active_version=previous, active_model_path=str(model_path))
+
+
+def rollback(args: argparse.Namespace) -> None:
+    p = paths(args)
+    state = read_json(p["state"], {})
+    target = args.version or state.get("previous_active_version")
+    if not target:
+        fail("No rollback target supplied and no previous_active_version is recorded.")
+    target = safe_name(target)
+    version_dir = p["versions"] / target
+    model_path = version_dir / "model.joblib"
+    meta_path = version_dir / "model_metadata.json"
+    if not model_path.exists() or not meta_path.exists():
+        fail(f"Rollback target version is missing: {target}")
+    previous = state.get("active_version")
+    state.update({
+        "active_version": target,
+        "previous_active_version": previous,
+        "active_model_path": str(model_path),
+        "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    })
+    history = state.get("history") if isinstance(state.get("history"), list) else []
+    history.append({"event": "rollback", "version": target, "previous": previous, "at": state["updated_at"]})
+    state["history"] = history[-50:]
+    write_json(p["state"], state)
+    p["active_dir"].mkdir(parents=True, exist_ok=True)
+    shutil.copy2(model_path, p["active_dir"] / "model.joblib")
+    shutil.copy2(meta_path, p["active_dir"] / "model_metadata.json")
+    log("m5_rollback_complete", restored_version=target, previous_active_version=previous)
+
+
+def status(args: argparse.Namespace) -> None:
+    p = paths(args)
+    state = read_json(p["state"], {})
+    loaded = p["loaded"] / "canonical_m5_metadata.json"
+    payload = {
+        "run_id": args.run_id,
+        "run_dir": str(p["base"]),
+        "state": state,
+        "loaded_metadata": read_json(loaded, None) if loaded.exists() else None,
+    }
+    print(json.dumps(payload, indent=2, sort_keys=True, default=str))
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="M5 Airflow-owned ETL, training, promotion, and rollback helper.")
+    parser.add_argument("command", choices=[
+        "extract",
+        "validate-bundle",
+        "transform",
+        "load",
+        "validate-contract",
+        "train",
+        "smoke-test",
+        "promote-model",
+        "rollback",
+        "status",
+    ])
+    parser.add_argument("--bundle-dir", default="/app/datasets/m5_bundle")
+    parser.add_argument("--work-dir", default="/app/m5_runs")
+    parser.add_argument("--models-dir", default="/app/models")
+    parser.add_argument("--run-id", default=default_run_id())
+    parser.add_argument("--version", default="")
+    parser.add_argument("--model-type", choices=["hist_gradient_boosting", "random_forest", "lightgbm"], default="hist_gradient_boosting")
+    parser.add_argument("--max-train-rows", type=int, default=2000000)
+    parser.add_argument("--transform-chunk-series", type=int, default=500)
+    parser.add_argument("--random-state", type=int, default=42)
+    parser.add_argument("--smoke-rows", type=int, default=10)
+    parser.add_argument("--learning-rate", type=float, default=None)
+    parser.add_argument("--n-estimators", type=int, default=None)
+    parser.add_argument("--num-leaves", type=int, default=None)
+    parser.add_argument("--max-depth", type=int, default=None)
+    return parser.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+    commands = {
+        "extract": extract,
+        "validate-bundle": validate_bundle,
+        "transform": transform,
+        "load": load,
+        "validate-contract": validate_contract,
+        "train": train,
+        "smoke-test": smoke_test,
+        "promote-model": promote_model,
+        "rollback": rollback,
+        "status": status,
+    }
+    try:
+        commands[args.command](args)
+    except Exception as exc:
+        log(
+            "m5_error",
+            command=args.command,
+            error=str(exc),
+            error_type=type(exc).__name__,
+            traceback=traceback.format_exc(),
+        )
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

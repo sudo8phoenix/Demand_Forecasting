@@ -6,14 +6,18 @@ import { post, get, del } from "./helpers";
 import * as Minio from "minio";
 import * as dotenv from "dotenv";
 import * as path from "path";
+import { isMinioReachable, resolveLauncherFixtures } from "./runtime-fixtures";
 
 dotenv.config({ path: path.resolve(__dirname, "../.env") });
 
-const MODEL_ID   = 5;
-const DATASET_ID = 4;
+let MODEL_ID     = 0;
+let DATASET_ID   = 0;
 const POLL_MS    = 8_000;
 const JOB_CEIL   = 90_000;
 const SHORT      = 15_000;
+let MODEL_PATH = "";
+let DATASET_PATH = "";
+let skipReason = "";
 
 const minioClient = new Minio.Client({
   endPoint:  process.env.MINIO_ENDPOINT  ?? "localhost",
@@ -26,9 +30,22 @@ const minioClient = new Minio.Client({
 const BUCKETS = { models: "models", datasets: "datasets", logs: "logs", outputs: "outputs" };
 
 test.beforeAll(async () => {
-  // Ensure a dataset with a real local path exists for H5
-  const testDatasetPath = process.env.CHRONOS_MODEL_PATH ?? "C:\\Users\\alfre\\chronos-2";
-  await post("/api/datasets/upsert", { name: "h5_path_dataset", path: testDatasetPath });
+  const resolved = await resolveLauncherFixtures();
+  if (!resolved.fixtures) {
+    skipReason = resolved.reason || "Required test fixtures are unavailable";
+    return;
+  }
+  MODEL_ID = resolved.fixtures.modelId;
+  DATASET_ID = resolved.fixtures.datasetId;
+  MODEL_PATH = resolved.fixtures.modelPath;
+  DATASET_PATH = resolved.fixtures.datasetPath;
+
+  if (!(await isMinioReachable())) {
+    skipReason = "MinIO is not reachable; skipping MinIO-backed suite";
+    return;
+  }
+
+  await post("/api/datasets/upsert", { name: "h5_path_dataset", path: DATASET_PATH });
 
   for (const bucket of Object.values(BUCKETS)) {
     const objects = await new Promise<string[]>((resolve, reject) => {
@@ -43,6 +60,10 @@ test.beforeAll(async () => {
     }
   }
   console.log("[beforeAll] MinIO buckets cleared");
+});
+
+test.beforeEach(() => {
+  test.skip(!MODEL_ID || !DATASET_ID || !!skipReason, skipReason || "Required test fixtures are unavailable");
 });
 
 async function waitForJob(jobId: number): Promise<Record<string, unknown>> {
@@ -83,7 +104,7 @@ test("minio H1: log content is preserved in MinIO and readable after local file 
 
 // ── H2. Model files uploaded to MinIO on registration ─────────────────────────
 test("minio H2: model registration uploads files to MinIO models bucket", async () => {
-  const modelPath  = process.env.CHRONOS_MODEL_PATH ?? "C:\\Users\\alfre\\chronos-2";
+  const modelPath  = MODEL_PATH;
   const modelName  = `minio_reg_test_${Date.now()}`;
   const folderName = modelName.toLowerCase().replace(/\s+/g, "-");
 
