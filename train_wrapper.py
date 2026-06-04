@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -85,6 +86,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max_depth", "--max-depth", dest="max_depth", type=int, default=None)
     parser.add_argument("--learning_rate", "--learning-rate", dest="learning_rate", type=float, default=0.05)
     parser.add_argument("--random_state", "--random-state", dest="random_state", type=int, default=42)
+    parser.add_argument("--continue_training", "--continue-training", dest="continue_training", action="store_true", help="Continue training from the active finetuned bundle if it exists.")
     return parser.parse_args()
 
 
@@ -117,14 +119,20 @@ def main() -> None:
         raise ValueError("--dataset_path is required for generic tabular training.")
 
     runtime_dir = Path.cwd()
-    output_dir = runtime_dir / "experiments" / "finetuned" / safe_dataset_dir_name(args.dataset)
+    job_out = os.environ.get("JOB_OUTPUT_DIR", "")
+    output_dir = (
+        Path(job_out)
+        if job_out
+        else runtime_dir / "experiments" / "finetuned" / safe_dataset_dir_name(args.dataset)
+    )
     target_col = infer_target_col(args.dataset_path, args.target_col)
     date_col = infer_date_col(args.dataset_path, args.date_col)
 
-    active_bundle = resolve_active_bundle(args.dataset, runtime_dir)
-    if active_bundle and active_bundle.exists():
-        print(f"[train] Found active finetuned bundle, continuing from: {active_bundle}")
-        args.model = str(active_bundle)
+    if args.continue_training:
+        active_bundle = resolve_active_bundle(args.dataset, runtime_dir)
+        if active_bundle and active_bundle.exists():
+            print(f"[train] Found active finetuned bundle, continuing from: {active_bundle}")
+            args.model = str(active_bundle)
 
     if args.model and Path(args.model).suffix.lower() in {".pkl", ".joblib"}:
         cmd = [

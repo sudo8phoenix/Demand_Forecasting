@@ -110,7 +110,7 @@ with DAG(
     dag_id="eia_ingest",
     default_args=default_args,
     description="Fetch latest EIA hourly electricity demand → append to energy_consumption",
-    schedule_interval="30 8 * * *",
+    schedule_interval=_schedule,
     start_date=datetime(2026, 5, 11),
     catchup=False,
     tags=["launcher", "ingest", "eia"],

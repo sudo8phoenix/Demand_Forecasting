@@ -89,11 +89,13 @@ def task_build_dataset(**ctx):
         try:
             from sqlalchemy import create_engine, text
             import pandas as pd
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", table):
+                raise ValueError(f"Invalid table name: {table!r}")
             print(f"[dataset] Connecting to Postgres, querying '{table}'...")
             engine = create_engine(DATA_DB_CONN)
             with engine.connect() as conn:
                 df_raw = pd.read_sql(
-                    text("SELECT timestamp, household, consumption FROM energy_consumption ORDER BY timestamp, household ASC"),
+                    text(f"SELECT timestamp, household, consumption FROM {table} ORDER BY timestamp, household ASC"),
                     conn,
                 )
                 df_raw = df_raw.groupby(["timestamp", "household"], as_index=False)["consumption"].mean()
@@ -149,9 +151,6 @@ def task_train(**ctx):
 
 def task_run(**ctx):
     mode = _conf(ctx, "mode", "train")
-    if mode == "train":
-        print("[run] Skipped because mode is 'train'")
-        return
     ti         = ctx["ti"]
     model_name = _conf(ctx, "model_name") or DEFAULT_MODEL_NAME
     if not model_name:
@@ -182,15 +181,19 @@ def task_report(**ctx):
         smape    = re.search(r'\[SMAPE\]\s+([\d.]+)',    log_text)
         accuracy = re.search(r'\[ACCURACY\]\s+([\d.]+)', log_text)
         rmse     = re.search(r'\[RMSE\]\s+([\d.]+)',     log_text)
+        wape     = re.search(r'\[WAPE\]\s+([\d.]+)',     log_text)
+
         smape_val    = float(smape.group(1))    if smape    else None
         accuracy_val = float(accuracy.group(1)) if accuracy else None
         rmse_val     = float(rmse.group(1))     if rmse     else None
+        wape_val     = float(wape.group(1))     if wape     else None
         if accuracy_val is None and smape_val is not None:
             accuracy_val = round(max(0, min(100, 100 - smape_val)), 2)
         requests.post(f"{LAUNCHER_URL}/api/accuracy", json={
             "model_name":   model_name,
             "dataset_name": ti.xcom_pull(key="dataset_name", task_ids="build_dataset"),
             "smape":        smape_val,
+            "wape":         wape_val,
             "rmse":         rmse_val,
             "accuracy":     accuracy_val,
             "job_id":       run_job_id,
@@ -206,7 +209,7 @@ with DAG(
     dag_id="launcher_pipeline",
     default_args=default_args,
     description="Postgres → CSV → register → train → run → report",
-    schedule_interval="35 8 * * *",
+    schedule_interval=_schedule,
     start_date=datetime(2026, 5, 11),
     catchup=False,
     tags=["launcher", "timeseries"],

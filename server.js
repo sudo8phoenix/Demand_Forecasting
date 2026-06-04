@@ -194,7 +194,7 @@ function removeDagConfigEntry(dagId) {
 }
 
 function isSystemDagId(dagId) {
-  return dagId === "eia_ingest" || dagId === "launcher_pipeline" || dagId === "m5_pipeline" || dagId === "m5_rollback";
+  return dagId === "eia_ingest" || dagId === "launcher_pipeline" || dagId === "m5_pipeline_train" || dagId === "m5_inference" || dagId === "m5_rollback";
 }
 
 function execPromise(cmd, timeout = 120000) {
@@ -246,7 +246,8 @@ async function airflowFetch(urlPath, options = {}) {
   return res.json();
 }
 
-const M5_DAG_ID = "m5_pipeline";
+const M5_TRAIN_DAG_ID = "m5_pipeline_train";
+const M5_INFERENCE_DAG_ID = "m5_inference";
 const M5_ROLLBACK_DAG_ID = "m5_rollback";
 const M5_REQUIRED_FILES = new Set(["calendar.csv", "sell_prices.csv", "sales_train_validation.csv"]);
 
@@ -256,16 +257,20 @@ function validateM5BundlePath(bundlePath) {
   if (!fs.existsSync(resolved)) throw new Error(`M5 bundle path does not exist: ${resolved}`);
   if (!fs.statSync(resolved).isDirectory()) throw new Error(`M5 bundle path must be a directory: ${resolved}`);
   const files = fs.readdirSync(resolved, { withFileTypes: true }).filter(e => e.isFile()).map(e => e.name);
-  const found = new Set(files);
-  const missing = [...M5_REQUIRED_FILES].filter(name => !found.has(name)).sort();
-  const extra = files.filter(name => !M5_REQUIRED_FILES.has(name)).sort();
-  if (missing.length || extra.length) {
-    const parts = [];
-    if (missing.length) parts.push(`missing: ${missing.join(", ")}`);
-    if (extra.length) parts.push(`extra: ${extra.join(", ")}`);
-    throw new Error(`Invalid M5 V1 bundle; expected exactly calendar.csv, sell_prices.csv, sales_train_validation.csv (${parts.join("; ")})`);
+  
+  const hasCalendar = files.some(f => f.includes("calendar"));
+  const hasSellPrices = files.some(f => f.includes("sell_prices"));
+  const hasSalesTrain = files.some(f => f.includes("sales_train"));
+  
+  const missing = [];
+  if (!hasCalendar) missing.push("calendar");
+  if (!hasSellPrices) missing.push("sell_prices");
+  if (!hasSalesTrain) missing.push("sales_train");
+
+  if (missing.length) {
+    throw new Error(`Invalid M5 V1 bundle; expected files containing: calendar, sell_prices, sales_train (missing: ${missing.join(", ")})`);
   }
-  return { path: resolved, files: [...M5_REQUIRED_FILES].sort() };
+  return { path: resolved, files };
 }
 
 function datasetLooksLikeM5Bundle(datasetPath) {
@@ -503,6 +508,11 @@ async function syncAirflowBackedJob(job) {
       `UPDATE jobs SET status=?, started_at=?, ended_at=?, duration_ms=?, fail_reason=? WHERE id=?`,
       [status, startedAt, endedAt, durationMs, failReason, job.id]
     );
+    
+    if (status === "done") {
+      console.log(`[airflow] job ${job.id} (${meta.dag_id}) completed — use POST /api/jobs/${job.id}/save-model to register the artifact.`);
+    }
+    
     return enrichJob({ ...job, status, started_at: startedAt, ended_at: endedAt, duration_ms: durationMs, fail_reason: failReason });
   } catch (e) {
     return enrichJob({ ...job, fail_reason: job.fail_reason || `Airflow sync pending: ${e.message}` });
@@ -531,7 +541,10 @@ const minioClient = new Minio.Client({
 const BUCKETS = { models: "models", datasets: "datasets", logs: "logs", outputs: "outputs" };
 const MODELS_ROOT_DEFAULT = "/app/models";
 const MODELS_ROOT_FALLBACK = path.join(__dirname, "models");
-const MODELS_ROOT_ENV = process.env.MODELS_ROOT ? process.env.MODELS_ROOT.trim() : "";
+const MODELS_ROOT_ENV =
+  process.env.MODELS_ROOT?.trim() ||
+  process.env.MODELS_DIR?.trim() ||
+  "";
 const GENERIC_TABULAR_WRAPPER_DIR = __dirname;
 const MODEL_REQUIREMENTS_SCRIPT = path.join(__dirname, "_model_requirements.py");
 const ALLOWED_MODEL_EXTS = new Set([
@@ -1214,6 +1227,17 @@ async function initDb() {
     promoted_at  INTEGER NOT NULL,
     UNIQUE(model_name, dataset_name)
   )`);
+  // ── models table schema migrations ─────────────────────────────────────────
+  try { db.run(`ALTER TABLE models ADD COLUMN source           TEXT NOT NULL DEFAULT 'uploaded'`); } catch (_) {}
+  try { db.run(`ALTER TABLE models ADD COLUMN source_kind      TEXT NOT NULL DEFAULT ''`);          } catch (_) {}
+  try { db.run(`ALTER TABLE models ADD COLUMN parent_model_id  INTEGER`);                           } catch (_) {}
+  try { db.run(`ALTER TABLE models ADD COLUMN parent_model_name TEXT NOT NULL DEFAULT ''`);         } catch (_) {}
+  try { db.run(`ALTER TABLE models ADD COLUMN original_model_id INTEGER`);                          } catch (_) {}
+  try { db.run(`ALTER TABLE models ADD COLUMN job_id           INTEGER`);                           } catch (_) {}
+  try { db.run(`ALTER TABLE models ADD COLUMN source_job_id    INTEGER`);                           } catch (_) {}
+  try { db.run(`ALTER TABLE models ADD COLUMN dataset_name     TEXT NOT NULL DEFAULT ''`);          } catch (_) {}
+  try { db.run(`ALTER TABLE models ADD COLUMN artifact_hash_sha256 TEXT NOT NULL DEFAULT ''`);     } catch (_) {}
+  try { db.run(`ALTER TABLE models ADD COLUMN artifact_path    TEXT NOT NULL DEFAULT ''`);          } catch (_) {}
   persist();
   console.log("[db] ready →", DB_PATH);
 }
@@ -1660,7 +1684,9 @@ function buildModelRequirements({ modelPath, datasetPath = "", extraArgs = "", a
       const datasetName = argValue(args, ["--dataset"]) || "";
       const finetunedBundle = finetunedBundlePathForDataset(primary, datasetName);
       const hasUsableFinetunedBundle = finetunedBundleLooksUsable(finetunedBundle);
-      if (missing.length && coverage < 0.6 && !hasUsableFinetunedBundle) {
+      if (isM5Bundle) {
+        // M5 bundles are handled by generic decoupled wrappers, skip feature checks
+      } else if (missing.length && coverage < 0.6 && !hasUsableFinetunedBundle) {
         req.preflight.ok = false;
         req.preflight.errors.push(
           `Dataset only provides ${presentCount}/${featureCount} required feature columns for this .pkl model. ` +
@@ -1814,11 +1840,9 @@ async function startJob(type, scriptPath, args, cwd, meta) {
   child.stderr.on("data", d => { const t = d.toString(); writeLog(lp, t); writeLogMinio(jobId, t); });
 
   const cleanup = async () => {
-    try { if (fs.existsSync(outDir)) fs.rmSync(outDir, { recursive: true, force: true }); } catch (_) {}
-    setTimeout(() => {
-      logBuffers.delete(jobId);
-      try { if (fs.existsSync(lp)) fs.unlinkSync(lp); } catch (_) {}
-    }, 30000);
+    // outDir (JOB_OUTPUT_DIR = logs/job_<id>/) is intentionally preserved for save-model.
+    // Only clean up in-memory log buffers after a delay.
+    setTimeout(() => { logBuffers.delete(jobId); }, 30000);
   };
 
   child.on("close", async (code) => {
@@ -1862,14 +1886,8 @@ async function startJob(type, scriptPath, args, cwd, meta) {
           console.error(`[minio] forecast upload failed for job ${jobId}:`, e.message);
         }
       }
-  if (type === "train") {
-        try { await uploadFineTunedModel(meta.modelName, meta.modelPath, meta.dataset); }
-        catch (e) { console.error(`[finetune] failed to upload finetuned model after train job ${jobId}:`, e.message); }
-        // Promote the newly trained artifact to active — reads active_model.json
-        // written by model_wrapper.py and upserts the active_models DB row.
-        try { await promoteTrainedModel(jobId, meta.dataset, meta.modelPath, cwd, logText, startedAt, meta.modelName); }
-        catch (e) { console.error(`[promote] promotion failed after train job ${jobId}:`, e.message); }
-      }
+      // Training complete — artifact is in JOB_OUTPUT_DIR (logs/job_<id>/).
+      // No auto-promotion: use POST /api/jobs/<id>/save-model to register.
     } else if (code !== null) {
       const reason = `Exited with code ${code}`;
       const displayModelName = repairMetricModelName(resolvedModelName, jobId, meta.modelPath);
@@ -2081,6 +2099,206 @@ app.get("/api/models", (req, res) => {
   try { discoverLocalModels(); } catch (e) { console.warn(`[models] discovery failed: ${e.message}`); }
   res.json(dbAll(`SELECT * FROM models ORDER BY name ASC`));
 });
+
+function parseStoredJsonObject(raw) {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function safeM5VersionName(value) {
+  const safe = String(value || "")
+    .trim()
+    .replace(/[^a-zA-Z0-9-_]/g, "")
+    .replace(/^[-_]+|[-_]+$/g, "")
+    .slice(0, 120);
+  return safe || "m5";
+}
+
+function copyDirectoryRecursive(src, dest) {
+  fs.mkdirSync(dest, { recursive: true });
+  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+    const srcPath = path.join(src, entry.name);
+    const destPath = path.join(dest, entry.name);
+    if (entry.isDirectory()) {
+      copyDirectoryRecursive(srcPath, destPath);
+    } else {
+      fs.copyFileSync(srcPath, destPath);
+    }
+  }
+}
+
+function buildSavedModelConfig(job, modelName) {
+  const parentConfig = loadModelConfig(job.model_path) || {};
+  const modelType = parentConfig.model_type || "pkl_folder";
+  return {
+    name: modelName,
+    model_type: modelType === "pkl" ? "pkl_folder" : modelType,
+    train_script: parentConfig.train_script || "train_wrapper.py",
+    run_script: parentConfig.run_script || "run_wrapper.py",
+    dataset_param: parentConfig.dataset_param || "--dataset",
+    model_param: parentConfig.model_param || "--model",
+  };
+}
+
+function resolveSavedM5VersionDir(jobId, job, meta, modelsRoot) {
+  const candidates = new Set();
+  const versionVals = [
+    meta?.conf?.version,
+    meta?.version,
+    meta?.conf?.run_id,
+    meta?.run_id,
+    meta?.dag_run_id,
+    meta?.dagRunId,
+    `m5_${jobId}`,
+  ].filter(Boolean);
+  for (const value of versionVals) {
+    candidates.add(safeM5VersionName(value));
+    candidates.add(String(value).trim());
+  }
+
+  const roots = modelsRoot ? [modelsRoot] : modelRootCandidates({ includeMissing: true });
+  for (const root of roots) {
+    for (const version of candidates) {
+      const versionDir = path.join(root, "m5_versions", version);
+      if (fs.existsSync(versionDir) && fs.statSync(versionDir).isDirectory() && fs.readdirSync(versionDir).length > 0) {
+        return versionDir;
+      }
+    }
+  }
+  return "";
+}
+
+// ── Save a completed training job as a registered model ─────────────────────────
+app.post("/api/jobs/:id/save-model", async (req, res) => {
+  const jobId = parseInt(req.params.id);
+  if (!Number.isFinite(jobId)) return res.status(400).json({ error: "Invalid job id" });
+
+  const job = dbGet(`SELECT * FROM jobs WHERE id = ?`, [jobId]);
+  if (!job) return res.status(404).json({ error: `Job ${jobId} not found` });
+  if (job.status !== "done") return res.status(400).json({ error: `Job must be done to save a model (current status: ${job.status})` });
+  if (!["train", "pipeline"].includes(job.type)) {
+    return res.status(400).json({ error: `Only train or pipeline jobs can be saved as models (job type: ${job.type})` });
+  }
+
+  const modelName = String(req.body?.modelName || req.body?.name || "").trim();
+  if (!modelName) return res.status(400).json({ error: "modelName is required" });
+
+  const duplicate = dbGet(`SELECT id FROM models WHERE name = ?`, [modelName]);
+  if (duplicate) return res.status(409).json({ error: `A model named '${modelName}' already exists. Choose a different name.` });
+
+  try {
+    const root = resolveWritableModelsRoot();
+    const safeName = safeUploadName(modelName);
+    const savedModelDir = path.join(root, `${safeName}-${jobId}`);
+    if (fs.existsSync(savedModelDir)) {
+      return res.status(409).json({ error: `Target directory already exists: ${savedModelDir}` });
+    }
+    fs.mkdirSync(savedModelDir, { recursive: true });
+
+    const meta = parseStoredJsonObject(job.extra_args);
+    const isM5Job =
+      String(job.model_path || "").startsWith("airflow://m5_pipeline_train") ||
+      String(job.model_path || "").startsWith("airflow://m5_inference") ||
+      job.model_name === "m5_pipeline_train" ||
+      job.model_name === "m5_inference" ||
+      meta.dag_id === M5_TRAIN_DAG_ID ||
+      meta.dag_id === M5_INFERENCE_DAG_ID;
+    const parentModel = job.model_path ? dbGet(`SELECT id, name FROM models WHERE path = ?`, [job.model_path]) : null;
+    const parentModelId = parentModel?.id || null;
+    const parentModelName = parentModel?.name || "";
+    const sourceKind = isM5Job ? "pipeline" : "trained";
+    const originalModelId = parentModelId;
+    const sourceJobId = jobId;
+    let sourceDir = "";
+    let configData = buildSavedModelConfig(job, modelName);
+
+    if (isM5Job) {
+      sourceDir = resolveSavedM5VersionDir(jobId, job, meta, root);
+      if (!sourceDir) {
+        return res.status(404).json({ error: `M5 version output not found for job ${jobId}` });
+      }
+      configData = {
+        name: modelName,
+        model_type: "pkl_folder",
+        train_script: "train_wrapper.py",
+        run_script: "run_wrapper.py",
+        dataset_param: "--dataset",
+        model_param: "--model",
+      };
+    } else {
+      sourceDir = jobOutputDir(jobId);
+      if (!fs.existsSync(sourceDir)) {
+        return res.status(400).json({ error: `Job output artifacts not found at ${sourceDir}. The job output may have been cleaned up.` });
+      }
+      const outFiles = fs.readdirSync(sourceDir);
+      if (!outFiles.length) {
+        return res.status(400).json({ error: `Job output directory is empty. No artifacts to save.` });
+      }
+    }
+
+    copyDirectoryRecursive(sourceDir, savedModelDir);
+    for (const wrapper of ["train_wrapper.py", "run_wrapper.py", "model_wrapper.py"]) {
+      const src = path.join(__dirname, wrapper);
+      if (fs.existsSync(src)) fs.copyFileSync(src, path.join(savedModelDir, wrapper));
+    }
+    fs.writeFileSync(path.join(savedModelDir, "config.json"), JSON.stringify(configData, null, 2), "utf8");
+
+    let artifactPath = "";
+    let artifactHash = "";
+    try {
+      const { spawnSync } = require("child_process");
+      const allFiles = collectFiles(savedModelDir);
+      const primary = allFiles.find(f => f.endsWith(".joblib") || f.endsWith(".pkl"));
+      if (primary) {
+        artifactPath = path.relative(savedModelDir, primary);
+        const result = spawnSync("python3", ["-c",
+          `import hashlib,sys; h=hashlib.sha256(); f=open(sys.argv[1],'rb');\nwhile True:\n    c=f.read(65536)\n    if not c: break\n    h.update(c)\nf.close()\nprint(h.hexdigest())`,
+          primary
+        ], { encoding: "utf8", timeout: 30000 });
+        if (result.status === 0 && result.stdout) artifactHash = result.stdout.trim();
+      }
+    } catch (_) {}
+
+    const datasetName = job.dataset || "";
+    const metadata = {
+      name: modelName,
+      source: "trained",
+      source_kind: sourceKind,
+      parent_model_id: parentModelId,
+      parent_model_name: parentModelName,
+      original_model_id: originalModelId,
+      job_id: jobId,
+      source_job_id: sourceJobId,
+      dataset_name: datasetName,
+      created_at: new Date().toISOString(),
+      artifact_hash_sha256: artifactHash,
+      artifact_path: artifactPath,
+    };
+    fs.writeFileSync(path.join(savedModelDir, "metadata.json"), JSON.stringify(metadata, null, 2), "utf8");
+
+    dbRun(
+      `INSERT INTO models
+         (name, path, created_at, source, source_kind, parent_model_id, parent_model_name,
+          original_model_id, job_id, source_job_id, dataset_name, artifact_hash_sha256, artifact_path)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [modelName, savedModelDir, Date.now(), "trained", sourceKind,
+       parentModelId, parentModelName, originalModelId, jobId, sourceJobId, datasetName, artifactHash, artifactPath]
+    );
+    const savedRow = dbGet(`SELECT * FROM models WHERE name = ?`, [modelName]);
+
+    console.log(`[save-model] job ${jobId} → registered '${modelName}' at ${savedModelDir} (${sourceKind})`);
+    return res.status(201).json({ ok: true, model: savedRow });
+  } catch (e) {
+    console.error(`[save-model] failed for job ${jobId}:`, e.message);
+    return res.status(500).json({ error: e.message });
+  }
+});
+
 app.post("/api/models/upload", (req, res) => {
   uploadModelFiles.array("files")(req, res, async (err) => {
     if (err) return res.status(400).json({ error: err.message });
@@ -2773,6 +2991,7 @@ app.post("/api/m5/trigger", async (req, res) => {
     }
     if (req.body.conf?.mode) conf.mode = req.body.conf.mode;
     if (!conf.mode) conf.mode = "train";
+    const dagId = conf.mode === "inference" ? M5_INFERENCE_DAG_ID : M5_TRAIN_DAG_ID;
     if (conf.mode === "inference") {
       const stateFile = m5StatePath();
       if (!fs.existsSync(stateFile)) {
@@ -2781,15 +3000,26 @@ app.post("/api/m5/trigger", async (req, res) => {
     }
     conf.run_id = String(req.body.runId || conf.run_id || `m5_${Date.now()}`);
     if (req.body.modelType && !conf.model_type) conf.model_type = req.body.modelType;
+    if (req.body.version && !conf.version) conf.version = req.body.version;
     if (req.body.maxTrainRows && !conf.max_train_rows) conf.max_train_rows = String(req.body.maxTrainRows);
-    const data = await triggerAirflowDag(M5_DAG_ID, conf);
-    const jobId = createAirflowBackedJob({
-      dagId: M5_DAG_ID,
-      dagRunId: data.dag_run_id,
-      datasetName: conf.dataset_name || "m5_bundle",
-      description: `Airflow DAG ${M5_DAG_ID} run ${data.dag_run_id}`,
-    });
-    res.json({ ok: true, dag_id: M5_DAG_ID, dag_run_id: data.dag_run_id, conf, jobId });
+    
+    const displayModelName = req.body.modelName || dagId;
+    
+    const data = await triggerAirflowDag(dagId, conf);
+    const jobId = dbInsert(
+      `INSERT INTO jobs (type, model_name, model_path, dataset, extra_args, status, fail_reason, started_at)
+       VALUES (?,?,?,?,?,'running',?,?)`,
+      [
+        "pipeline",
+        displayModelName,
+        `airflow://${dagId}`,
+        conf.dataset_name || "m5_bundle",
+        JSON.stringify({ dag_id: dagId, dag_run_id: data.dag_run_id, conf }),
+        `Airflow DAG ${dagId} run ${data.dag_run_id}`,
+        Date.now(),
+      ]
+    );
+    res.json({ ok: true, dag_id: dagId, dag_run_id: data.dag_run_id, conf, jobId });
   } catch (e) {
     res.status(502).json({ error: e.message });
   }
@@ -2801,7 +3031,8 @@ app.get("/api/m5/status", (req, res) => {
     const state = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, "utf8")) : null;
     res.json({
       ok: true,
-      dag_id: M5_DAG_ID,
+      train_dag_id: M5_TRAIN_DAG_ID,
+      inference_dag_id: M5_INFERENCE_DAG_ID,
       rollback_dag_id: M5_ROLLBACK_DAG_ID,
       state_file: stateFile,
       promoted: !!state?.active_version,

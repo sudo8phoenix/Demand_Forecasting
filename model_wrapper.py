@@ -1143,9 +1143,16 @@ def pkl_train(args: argparse.Namespace) -> None:
     print(f"[train] Dataset path:      {args.data}")
     print(f"[train] Target col:        {args.target_col}")
 
-    base_model = joblib.load(args.model_pkl)
-    if isinstance(base_model, dict):
-        base_model = base_model.get("estimator") or base_model.get("model") or base_model
+    loaded_model = joblib.load(args.model_pkl)
+    bundled_feature_cols: list[str] = []
+    if isinstance(loaded_model, dict):
+        bundled_feature_cols = [str(col) for col in (loaded_model.get("feature_cols") or [])]
+        if loaded_model.get("pipeline") is not None:
+            base_model = loaded_model["pipeline"]
+        else:
+            base_model = loaded_model.get("estimator") or loaded_model.get("model") or loaded_model
+    else:
+        base_model = loaded_model
     df = read_csv(args.data)
     original_shape = df.shape
     df = apply_column_map(df, parse_mapping(args.column_map))
@@ -1157,6 +1164,8 @@ def pkl_train(args: argparse.Namespace) -> None:
     if feature_file:
         print(f"[train] Feature file:      {feature_file}")
         feature_cols = load_feature_file(feature_file)
+    if not feature_cols and bundled_feature_cols:
+        feature_cols = bundled_feature_cols
     if not feature_cols:
         feature_cols = infer_model_features(base_model)
     if not feature_cols:
