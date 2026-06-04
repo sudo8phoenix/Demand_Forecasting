@@ -15,7 +15,7 @@ LAUNCHER_CONTAINER = os.environ.get("M5_LAUNCHER_CONTAINER", "launcher-app")
 M5_SCRIPT = os.environ.get("M5_SCRIPT", "/app/m5_etl.py")
 DEFAULT_BUNDLE_DIR = os.environ.get("M5_BUNDLE_DIR", "/app/datasets/m5_bundle")
 DEFAULT_WORK_DIR = os.environ.get("M5_WORK_DIR", "/app/m5_runs")
-DEFAULT_MODELS_DIR = os.environ.get("M5_MODELS_DIR", "/app/models")
+DEFAULT_MODELS_DIR = os.environ.get("M5_MODELS_DIR") or os.environ.get("MODELS_DIR") or "/app/models"
 LAUNCHER_URL = os.environ.get("LAUNCHER_URL", "http://host.docker.internal:5557")
 
 default_args = {
@@ -31,10 +31,6 @@ def _conf(ctx, key: str, default: str = "") -> str:
 
 
 def _run_m5(command: str, **ctx) -> None:
-    mode = _conf(ctx, "mode", "train")
-    if mode == "inference":
-        print(f"[m5_airflow] Skipped task '{command}' because mode is 'inference'. M5 pipeline does not run training in inference mode.")
-        return
     run_id = _conf(ctx, "run_id", ctx["dag_run"].run_id.replace(":", "_").replace("+", "_"))
     max_train_rows_default = "2000000" if command == "train" else "0"
     args = [
@@ -101,16 +97,16 @@ def _run_m5(command: str, **ctx) -> None:
 
                 candidates = []
                 for job in jobs_list:
-                    if job.get("type") != "pipeline" or job.get("model_name") != "m5_pipeline":
+                    if job.get("type") != "pipeline" or job.get("model_name") != "m5_pipeline_train":
                         continue
                     extra = str(job.get("extra_args") or "")
-                    if run_id in extra or ctx["dag_run"].run_id in extra or "m5_pipeline" in extra:
+                    if run_id in extra or ctx["dag_run"].run_id in extra or "m5_pipeline_train" in extra:
                         candidates.append(job)
 
                 if not candidates:
                     candidates = [
                         job for job in jobs_list
-                        if job.get("type") == "pipeline" and job.get("model_name") == "m5_pipeline"
+                        if job.get("type") == "pipeline" and job.get("model_name") == "m5_pipeline_train"
                     ]
 
                 if not candidates:
@@ -131,7 +127,7 @@ def _run_m5(command: str, **ctx) -> None:
             
             try:
                 metrics = {
-                    "model_name": "m5_pipeline",
+                    "model_name": "m5_pipeline_train",
                     "dataset_name": "m5_bundle",
                     "smape": smape_val,
                     "rmse": rmse_val,
@@ -178,7 +174,7 @@ def _run_m5(command: str, **ctx) -> None:
 
 
 with DAG(
-    dag_id="m5_pipeline",
+    dag_id="m5_pipeline_train",
     default_args=default_args,
     description="M5 bundle ETL -> contract validation -> train -> smoke test -> promote",
     schedule_interval=None,

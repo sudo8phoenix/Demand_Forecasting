@@ -137,7 +137,8 @@ def main():
     )
 
     # ── save fine-tuned predictor ─────────────────────────────────────────────
-    out_dir = script_dir / "experiments" / "finetuned" / args.dataset
+    job_out = os.environ.get("JOB_OUTPUT_DIR", "")
+    out_dir = Path(job_out) if job_out else script_dir / "experiments" / "finetuned" / args.dataset
     out_dir.mkdir(parents=True, exist_ok=True)
     predictor.serialize(out_dir)
     print(f"\n[train] Fine-tuned predictor saved to: {out_dir}")
@@ -183,7 +184,7 @@ def main():
             "target_col": getattr(args, "target_col", None)
         }
 
-        metrics_csv_path = os.path.join(args.output_dir, "metrics.csv")
+        metrics_csv_path = os.path.join(str(out_dir), "metrics.csv")
         pd.DataFrame([metrics_row]).to_csv(metrics_csv_path, index=False)
         
         print(f"\nMetrics: {metrics_csv_path}\n")

@@ -16,6 +16,10 @@ x-airflow-common: &airflow-common
     HOST_DAGS_PATH: ${HOST_DAGS_PATH}
     EIA_API_KEY: ${EIA_API_KEY}
     DEFAULT_MODEL_NAME: ${DEFAULT_MODEL_NAME}
+    MODELS_DIR: /app/models
+    M5_MODELS_DIR: /app/models
+    M5_BUNDLE_DIR: /app/datasets/m5_bundle
+    M5_WORK_DIR: /app/m5_runs
     EIA_INGEST_CRON: ${EIA_INGEST_CRON}
     PIPELINE_CRON: ${PIPELINE_CRON}
     M5_LAUNCHER_CONTAINER: ${M5_LAUNCHER_CONTAINER:-launcher-app}

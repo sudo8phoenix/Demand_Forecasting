@@ -52,6 +52,11 @@ services:
       AIRFLOW_PASSWORD: ${AIRFLOW_PASSWORD}
       DATA_DIR: /app/dags
       HOST_DAGS_PATH: /app/dags
+      MODELS_ROOT: /app/models
+      MODELS_DIR: /app/models
+      M5_MODELS_DIR: /app/models
+      M5_BUNDLE_DIR: /app/datasets/m5_bundle
+      M5_WORK_DIR: /app/m5_runs
       DB_PATH: /app/data/jobs.db
       DEFAULT_MODEL_NAME: ${DEFAULT_MODEL_NAME:-lightgbm_fitted_model}
     volumes:

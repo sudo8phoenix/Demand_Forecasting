@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import sys
 import time
@@ -25,6 +26,12 @@ sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
 BASE_BUNDLE_FILES = {
     "calendar.csv",
     "sell_prices.csv",
+}
+M5_FILE_ALIASES = {
+    "calendar.csv": ("calendar.csv", "calendar_subset.csv"),
+    "sell_prices.csv": ("sell_prices.csv", "sell_prices_subset.csv"),
+    "sales_train_validation.csv": ("sales_train_validation.csv", "sales_train_validation_subset.csv"),
+    "sales_train_evaluation.csv": ("sales_train_evaluation.csv", "sales_train_evaluation_subset.csv"),
 }
 TARGET_COLUMN = "sales"
 EXCLUDED_COLUMNS = ["sales", "date", "d", "id"]
@@ -89,6 +96,9 @@ REQUIRED_FEATURES = [
     "price_momentum",
 ]
 
+M5_MIN_FULL_SALES_ROWS = 25000
+M5_MIN_FULL_DAY_COLUMNS = 1000
+
 
 def log(event: str, **fields: Any) -> None:
     print(json.dumps({"event": event, **fields}, sort_keys=True, default=str))
@@ -145,33 +155,59 @@ def bundle_files(bundle_dir: Path) -> set[str]:
     return {p.name for p in bundle_dir.iterdir() if p.is_file()}
 
 
-def validate_bundle_dir(bundle_dir: Path) -> str:
+def resolve_bundle_layout(bundle_dir: Path) -> dict[str, str]:
     found = bundle_files(bundle_dir)
-    missing = sorted(BASE_BUNDLE_FILES - found)
-    if missing:
-        fail(f"Invalid M5 bundle; missing required file(s): {', '.join(missing)}")
-    if "sales_train_evaluation.csv" in found:
-        sales_file = "sales_train_evaluation.csv"
-    elif "sales_train_validation.csv" in found:
-        sales_file = "sales_train_validation.csv"
-    else:
-        fail("Invalid M5 bundle; missing sales_train_evaluation.csv or sales_train_validation.csv")
-    log("m5_validate_bundle_ok", bundle_dir=str(bundle_dir), sales_file=sales_file, files=sorted(found))
-    return sales_file
+
+    def pick(label: str, candidates: tuple[str, ...]) -> str:
+        for candidate in candidates:
+            if candidate in found:
+                return candidate
+        fail(f"Invalid M5 bundle; missing required file(s) for {label}: {', '.join(candidates)}")
+
+    calendar_file = pick("calendar", M5_FILE_ALIASES["calendar.csv"])
+    sell_prices_file = pick("sell_prices", M5_FILE_ALIASES["sell_prices.csv"])
+    sales_file = pick(
+        "sales history",
+        M5_FILE_ALIASES["sales_train_evaluation.csv"] + M5_FILE_ALIASES["sales_train_validation.csv"],
+    )
+    canonical_sales_file = "sales_train_evaluation.csv" if "evaluation" in sales_file else "sales_train_validation.csv"
+
+    return {
+        "calendar_file": calendar_file,
+        "sell_prices_file": sell_prices_file,
+        "sales_file": sales_file,
+        "canonical_sales_file": canonical_sales_file,
+    }
+
+
+def validate_bundle_dir(bundle_dir: Path) -> str:
+    layout = resolve_bundle_layout(bundle_dir)
+    log(
+        "m5_validate_bundle_ok",
+        bundle_dir=str(bundle_dir),
+        sales_file=layout["canonical_sales_file"],
+        source_files=sorted([layout["calendar_file"], layout["sell_prices_file"], layout["sales_file"]]),
+    )
+    return layout["canonical_sales_file"]
 
 
 def extract(args: argparse.Namespace) -> None:
     src = Path(args.bundle_dir).resolve()
-    sales_file = validate_bundle_dir(src)
+    layout = resolve_bundle_layout(src)
     raw = paths(args)["raw"]
     raw.mkdir(parents=True, exist_ok=True)
-    files_to_copy = list(BASE_BUNDLE_FILES) + [sales_file]
-    for name in sorted(files_to_copy):
-        shutil.copy2(src / name, raw / name)
+    copy_map = {
+        layout["calendar_file"]: "calendar.csv",
+        layout["sell_prices_file"]: "sell_prices.csv",
+        layout["sales_file"]: layout["canonical_sales_file"],
+    }
+    for source_name, target_name in sorted(copy_map.items(), key=lambda item: item[1]):
+        shutil.copy2(src / source_name, raw / target_name)
     write_json(paths(args)["base"] / "extract_metadata.json", {
         "source_bundle": str(src),
         "run_id": args.run_id,
-        "files": sorted(files_to_copy),
+        "source_files": sorted(copy_map.keys()),
+        "files": sorted(copy_map.values()),
     })
     log("m5_extract_complete", raw_dir=str(raw), source_bundle=str(src))
 
@@ -277,6 +313,21 @@ def ordered_feature_list(df: pd.DataFrame) -> list[str]:
     return list(REQUIRED_FEATURES)
 
 
+def validate_m5_input_profile(*, sales_rows: int, day_columns: int, bundle_dir: Path) -> None:
+    allow_partial = os.environ.get("M5_ALLOW_PARTIAL_BUNDLE", "").strip().lower() in {"1", "true", "yes"}
+    suspicious: list[str] = []
+    if sales_rows < M5_MIN_FULL_SALES_ROWS:
+        suspicious.append(f"sales_rows={sales_rows} (< {M5_MIN_FULL_SALES_ROWS})")
+    if day_columns < M5_MIN_FULL_DAY_COLUMNS:
+        suspicious.append(f"day_columns={day_columns} (< {M5_MIN_FULL_DAY_COLUMNS})")
+    if suspicious and not allow_partial:
+        fail(
+            "M5 bundle looks partial or truncated: "
+            + "; ".join(suspicious)
+            + f". bundle_dir={bundle_dir}. Set M5_ALLOW_PARTIAL_BUNDLE=1 to override."
+        )
+
+
 def price_aggregates(prices: pd.DataFrame) -> pd.DataFrame:
     store_item = prices.groupby(["store_id", "item_id"], observed=True)["sell_price"].agg(
         price_max="max",
@@ -324,6 +375,11 @@ def transform(args: argparse.Namespace) -> None:
     raw = p["raw"] if p["raw"].exists() else Path(args.bundle_dir).resolve()
     calendar, prices, sales, sales_file = load_raw_frames(raw)
     day_cols = sales_day_columns(sales)
+    validate_m5_input_profile(sales_rows=len(sales), day_columns=len(day_cols), bundle_dir=raw)
+    print(
+        f"[m5_transform] input bundle={raw} sales_rows={len(sales)} day_columns={len(day_cols)} "
+        f"sales_file={sales_file}"
+    )
     log("m5_transform_start", series_rows=len(sales), day_columns=len(day_cols))
     transform_dir = p["transform"]
     transform_dir.mkdir(parents=True, exist_ok=True)
@@ -394,6 +450,10 @@ def transform(args: argparse.Namespace) -> None:
         "artifact": str(parquet_path),
     }
     write_json(metadata_path, metadata)
+    print(
+        f"[m5_transform] output parquet={parquet_path} pre_drop_rows={pre_drop_rows} "
+        f"post_drop_rows={post_drop_rows} features={len(features)}"
+    )
     log("m5_transform_complete", parquet=str(parquet_path), rows=post_drop_rows, features=len(features))
 
 
@@ -517,6 +577,28 @@ def build_estimator(args: argparse.Namespace) -> Any:
         }
         return LGBMRegressor(**lgbm_kwargs)
         
+    if model_type == "xgboost":
+        try:
+            from xgboost import XGBRegressor
+        except ImportError as exc:
+            fail("XGBoost is not installed in the launcher container; rebuild after installing dependencies or use --model-type hist_gradient_boosting.")
+        
+        xgb_kwargs = {
+            "objective": "reg:tweedie",
+            "tweedie_variance_power": 1.1,
+            "n_estimators": n_est if n_est is not None else 900,
+            "learning_rate": lr if lr is not None else 0.035,
+            "max_depth": max_d if max_d is not None else 8,
+            "min_child_weight": 80,
+            "subsample": 0.8,
+            "colsample_bytree": 0.8,
+            "reg_alpha": 0.1,
+            "reg_lambda": 0.1,
+            "random_state": random_state,
+            "n_jobs": -1,
+        }
+        return XGBRegressor(**xgb_kwargs)
+
     if model_type == "random_forest":
         return RandomForestRegressor(
             n_estimators=n_est if n_est is not None else 300,
@@ -628,30 +710,38 @@ def train(args: argparse.Namespace) -> None:
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
         plt.rcParams.update({
-            "figure.facecolor": "#0f141b",
-            "axes.facecolor": "#0f141b",
-            "axes.edgecolor": "#253041",
-            "axes.labelcolor": "#cdd6e0",
-            "axes.titlecolor": "#f3f7fb",
-            "xtick.color": "#8da2b8",
-            "ytick.color": "#8da2b8",
+            "figure.facecolor": "#0b0f14",
+            "axes.facecolor": "#0b0f14",
+            "axes.edgecolor": "#223042",
+            "axes.labelcolor": "#b9c7d6",
+            "axes.titlecolor": "#f2f6fb",
+            "xtick.color": "#92a6b8",
+            "ytick.color": "#92a6b8",
             "text.color": "#cdd6e0",
-            "font.size": 10,
+            "font.size": 9,
         })
 
-        fig, ax = plt.subplots(figsize=(11.5, 4.8))
-        fig.patch.set_facecolor("#0f141b")
-        ax.set_facecolor("#0f141b")
+        fig = plt.figure(figsize=(11.8, 4.6))
+        fig.patch.set_facecolor("#0b0f14")
+        gs = fig.add_gridspec(nrows=2, ncols=1, height_ratios=[1.15, 8.85], hspace=0.0)
+        header_ax = fig.add_subplot(gs[0])
+        ax = fig.add_subplot(gs[1])
+        header_ax.set_facecolor("#0b0f14")
+        ax.set_facecolor("#0b0f14")
+        header_ax.axis("off")
+        fig.subplots_adjust(left=0.06, right=0.985, top=0.965, bottom=0.12)
+
         history_size = min(3 * 28, len(train_df))
         if history_size > 0:
             hist_df = train_df.groupby("d_int")[TARGET_COLUMN].mean().tail(history_size)
             ax.plot(
                 hist_df.index,
                 hist_df.values,
-                color="#6f94ad",
-                linewidth=1.8,
-                alpha=0.95,
-                label="History",
+                color="#6f8596",
+                linewidth=1.0,
+                alpha=0.18,
+                linestyle="-",
+                solid_capstyle="round",
             )
         
         valid_mean = valid_df.groupby("d_int")[TARGET_COLUMN].mean()
@@ -663,17 +753,17 @@ def train(args: argparse.Namespace) -> None:
         ax.plot(
             valid_mean.index,
             valid_mean.values,
-            color="#d6dee8",
-            linewidth=2.0,
-            alpha=0.72,
-            label="Actual",
+            color="#c7d0d9",
+            linewidth=1.7,
+            alpha=0.82,
+            solid_capstyle="round",
         )
         ax.plot(
             pred_mean.index,
             pred_mean.values,
-            color="#19d3ff",
-            linewidth=2.6,
-            label="Prediction",
+            color="#25d8ff",
+            linewidth=2.4,
+            solid_capstyle="round",
         )
 
         overlap = valid_mean.index.intersection(pred_mean.index)
@@ -682,49 +772,64 @@ def train(args: argparse.Namespace) -> None:
                 overlap.to_numpy(),
                 valid_mean.loc[overlap].to_numpy(),
                 pred_mean.loc[overlap].to_numpy(),
-                color="#19d3ff",
-                alpha=0.08,
+                color="#25d8ff",
+                alpha=0.045,
             )
 
-        ax.set_title("M5 Validation Forecast", loc="left", fontsize=18, fontweight="bold", pad=12)
-        ax.text(
+        header_ax.text(
             0.0,
-            1.02,
-            "Averaged across all series over the 28-day validation horizon",
-            transform=ax.transAxes,
-            fontsize=10,
+            0.70,
+            "Validation Forecast",
+            ha="left",
+            va="center",
+            fontsize=16,
+            fontweight="semibold",
+            color="#f2f6fb",
+        )
+        header_ax.text(
+            0.0,
+            0.28,
+            "Averaged across the 28-day validation horizon",
+            ha="left",
+            va="center",
+            fontsize=9,
             color="#8da2b8",
         )
-        ax.text(
-            0.995,
-            1.02,
-            f"WAPE {wape * 100:.1f}%   SMAPE {smape:.1f}   RMSE {rmse:.2f}",
-            transform=ax.transAxes,
-            ha="right",
-            va="bottom",
-            fontsize=10,
-            color="#cdd6e0",
-            bbox={"boxstyle": "round,pad=0.35", "facecolor": "#141b24", "edgecolor": "#253041", "alpha": 0.95},
-        )
-        ax.grid(True, axis="y", color="#253041", alpha=0.7, linewidth=0.8)
+        metric_box = dict(boxstyle="round,pad=0.34", facecolor="#111720", edgecolor="#253244", linewidth=1.0, alpha=1.0)
+        header_ax.text(1.0, 0.68, f"WAPE {wape * 100:.1f}%", ha="right", va="center", fontsize=9.5, color="#d6dee8", bbox=metric_box)
+        header_ax.text(0.83, 0.68, f"SMAPE {smape:.1f}", ha="right", va="center", fontsize=9.5, color="#d6dee8", bbox=metric_box)
+        header_ax.text(0.66, 0.68, f"RMSE {rmse:.2f}", ha="right", va="center", fontsize=9.5, color="#d6dee8", bbox=metric_box)
+        ax.grid(True, axis="y", color="#223042", alpha=0.55, linewidth=0.7)
         ax.grid(False, axis="x")
-        ax.set_xlabel("Day Index")
-        ax.set_ylabel("Mean Sales")
-        for spine in ax.spines.values():
-            spine.set_color("#253041")
-            spine.set_linewidth(1.0)
-        legend = ax.legend(
-            loc="upper left",
-            frameon=True,
-            facecolor="#141b24",
-            edgecolor="#253041",
-            framealpha=0.95,
-            fontsize=10,
-        )
-        for text in legend.get_texts():
-            text.set_color("#e7edf4")
-        plt.tight_layout()
-        plt.savefig(version_dir / "forecast.png", dpi=140, bbox_inches="tight")
+        ax.set_xlabel("Day")
+        ax.set_ylabel("Mean sales")
+        for spine in ("top", "right"):
+            ax.spines[spine].set_visible(False)
+        for spine in ("left", "bottom"):
+            ax.spines[spine].set_color("#223042")
+            ax.spines[spine].set_linewidth(0.9)
+        ax.margins(x=0.02)
+        if len(valid_mean.index):
+            ax.annotate(
+                "Actual",
+                xy=(valid_mean.index[-1], valid_mean.values[-1]),
+                xytext=(8, 0),
+                textcoords="offset points",
+                color="#d3dbe3",
+                fontsize=9,
+                va="center",
+            )
+        if len(pred_mean.index):
+            ax.annotate(
+                "Prediction",
+                xy=(pred_mean.index[-1], pred_mean.values[-1]),
+                xytext=(8, -10),
+                textcoords="offset points",
+                color="#25d8ff",
+                fontsize=9,
+                va="center",
+            )
+        plt.savefig(version_dir / "forecast.png", dpi=170, bbox_inches="tight", facecolor=fig.get_facecolor())
         plt.close()
     except Exception as e:
         print(f"Failed to generate forecast graph: {e}")
@@ -748,6 +853,8 @@ def train(args: argparse.Namespace) -> None:
     }
     write_json(version_dir / "model_metadata.json", {
         "version": version,
+        "model_type": args.model_type,
+        "dataset_name": "m5_bundle",
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "run_id": args.run_id,
         "feature_list": features,
@@ -876,7 +983,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--models-dir", default="/app/models")
     parser.add_argument("--run-id", default=default_run_id())
     parser.add_argument("--version", default="")
-    parser.add_argument("--model-type", choices=["hist_gradient_boosting", "random_forest", "lightgbm"], default="hist_gradient_boosting")
+    parser.add_argument("--model-type", choices=["hist_gradient_boosting", "random_forest", "lightgbm", "xgboost"], default="hist_gradient_boosting")
     parser.add_argument("--max-train-rows", type=int, default=2000000)
     parser.add_argument("--transform-chunk-series", type=int, default=500)
     parser.add_argument("--random-state", type=int, default=42)

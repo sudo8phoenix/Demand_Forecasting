@@ -668,7 +668,25 @@
             <div class="panel-name" id="model-name">—</div>
           </div>
           <div class="panel-body">
-            <div>
+            <div style="margin-bottom: 12px;">
+              <div class="field-label">Model Source</div>
+              <select id="model-source-sel" class="extras-input" style="height: 32px; font-size: 11px; width: 200px; cursor: pointer;" onchange="onModelSourceChange()">
+                <option value="uploaded">Uploaded Model</option>
+                <option value="trained">Trained Model</option>
+                <option value="fresh">Create Fresh Model</option>
+              </select>
+            </div>
+            
+            <div id="fresh-model-container" style="display:none; margin-bottom: 12px;">
+              <div class="field-label">Model Type</div>
+              <select id="fresh-model-type" class="extras-input" onchange="onFreshModelTypeChange()" style="height: 32px; font-size: 11px; width: 200px; cursor: pointer; margin-bottom: 12px;">
+                <option value="hist_gradient_boosting">LightGBM (HGB)</option>
+                <option value="xgboost">XGBoost</option>
+                <option value="random_forest">Random Forest</option>
+              </select>
+            </div>
+
+            <div id="model-select-container">
               <div class="field-label">Model</div>
               <div class="custom-select" id="model-select-wrap">
                 <button type="button" class="cs-trigger" id="model-trigger">
@@ -701,7 +719,7 @@
               <input class="extras-input" id="extra-args" type="text" placeholder="--num_samples 20 --context_length 48"/>
             </div>
             <div class="extras-row" id="m5-hyperparams-row" style="display:none; flex-wrap: wrap; gap: 10px;">
-              <div class="field-label" style="width: 100%;">M5 Hyperparameters (LightGBM / HGB)</div>
+              <div class="field-label" id="m5-hyperparams-label" style="width: 100%;">M5 Hyperparameters (LightGBM / HGB)</div>
               
               <div style="flex: 1; min-width: 120px;">
                 <div class="field-label" style="font-size: 10px;">Learning Rate</div>
@@ -730,7 +748,7 @@
         <div class="actions" id="actions-bar">
           <button class="btn-action btn-train" id="btn-train" disabled>Train</button>
           <button class="btn-action btn-run" id="btn-run" disabled>Run</button>
-          <select id="pipeline-mode" class="extras-input" style="height: 32px; font-size: 11px; width: 130px; align-self: center;">
+          <select id="pipeline-mode" class="extras-input" onchange="syncButtons()" style="height: 32px; font-size: 11px; width: 130px; align-self: center;">
             <option value="train">Mode: Train</option>
             <option value="inference">Mode: Inference</option>
           </select>
@@ -754,9 +772,38 @@
             <p class="sys">&gt; awaiting job…</p>
           </div>
         </div>
+        <!-- Save Model panel — shown after a train/pipeline job finishes -->
+        <div class="panel" id="save-model-panel" style="display:none">
+          <div class="panel-head">
+            <div class="panel-label">Save Model</div>
+          </div>
+          <div class="panel-body" style="display:flex;flex-direction:column;gap:10px;padding:14px">
+            <div style="font-family:'DM Mono',monospace;font-size:11px;color:var(--text-muted);line-height:1.6">
+              Training complete. Give this model a name to register it for future use.
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <input id="save-model-name-input" class="extras-input" type="text"
+                     placeholder="e.g. My Trained Model"
+                     style="height:32px;font-size:11px;flex:1;max-width:300px"/>
+              <button id="btn-save-model" class="btn-action btn-train"
+                      style="height:32px;padding:0 16px;font-size:11px;white-space:nowrap">
+                💾 Save as Trained Model
+              </button>
+            </div>
+            <div id="save-model-error"
+                 style="font-family:'DM Mono',monospace;font-size:11px;color:var(--error);display:none"></div>
+            <div id="save-model-success"
+                 style="font-family:'DM Mono',monospace;font-size:11px;color:var(--success);display:none"></div>
+          </div>
+        </div>
         <div class="panel forecast-panel" id="forecast-panel">
-          <div class="panel-head"><span class="panel-label">Forecast</span></div>
+          <div class="panel-head">
+            <span class="panel-label">Forecast Output</span>
+          </div>
           <div class="panel-body">
+            <div style="font-family:'DM Mono',monospace;font-size:11px;color:var(--text-muted);line-height:1.6;padding:12px 14px 0 14px">
+              Preview the generated forecast here. Save the model only if this output looks right.
+            </div>
             <img id="forecast-img" class="forecast-img" alt="forecast"/>
           </div>
         </div>
@@ -1184,13 +1231,22 @@ function syncButtons(){
   const isNew=viewingJobId===null,isRunning=viewingJobId!==null&&pollerHandle!==null;
   const selectedDataset=datasetsCache.find(d=>String(d.id)===String(selectedDatasetId));
   const isM5Bundle=isM5BundleDataset(selectedDataset);
+  const sourceVal = document.getElementById("model-source-sel")?.value;
+  const isFresh = sourceVal === "fresh";
   const canStart=modelValid&&modelPreflightOk;
-  const canPipeline=isM5Bundle?!!selectedDatasetId:canStart;
+  const canPipeline=(isM5Bundle || isFresh) ? !!selectedDatasetId : canStart;
   if(isNew){t.style.display="";r.style.display="";c.style.display="none";t.disabled=!canStart;r.disabled=!canStart;p.disabled=!canPipeline}
   else if(isRunning){t.style.display="none";r.style.display="none";c.style.display="";c.disabled=false}
   else{t.style.display="none";r.style.display="none";c.style.display="none"}
   const m5Row = document.getElementById("m5-hyperparams-row");
-  if(m5Row) m5Row.style.display = (isNew && isM5Bundle) ? "flex" : "none";
+  const mode = document.getElementById("pipeline-mode")?.value || "train";
+  if(m5Row) {
+    if (mode === "inference") {
+      m5Row.style.display = "none";
+    } else {
+      m5Row.style.display = (isNew && (isM5Bundle || isFresh)) ? "flex" : "none";
+    }
+  }
 }
 
 // ── polling ───────────────────────────────────────────────────────────────────
@@ -1222,6 +1278,11 @@ async function pollJob(){
       if(jobRes.fail_reason&&jobRes.status!=="done"){document.getElementById("metric-fail").textContent=jobRes.fail_reason;document.getElementById("metric-fail-wrap").style.display=""}
       document.getElementById("readonly-banner").classList.add("show");
       if(jobRes.status==="done") tryLoadForecast(id);
+      if(jobRes.status==="done" && ["train","pipeline"].includes(jobRes.type)){
+        const savePanel=document.getElementById("save-model-panel");
+        const successEl=document.getElementById("save-model-success");
+        if(savePanel && successEl.style.display==="none") savePanel.style.display="";
+      }
       toast(jobRes.status==="done"?"done":jobRes.status==="cancelled"?"warn":"error",
         jobRes.status==="done"?"Job complete":jobRes.status==="cancelled"?"Job cancelled":"Job failed",
         `Duration: ${fmtMs(jobRes.duration_ms)}${jobRes.fail_reason?" — "+jobRes.fail_reason:""}`);
@@ -1524,7 +1585,98 @@ async function deleteDataset(id){ await fetch(`${BACKEND}/api/datasets/${id}`,{m
 async function populateModelDropdown(){
   const models=await fetch(`${BACKEND}/api/models`).then(r=>r.json());
   modelsCache=models;
-  modelSel.setItems(models.map(m=>({value:m.id,label:m.name})),"— select model —");
+  const source = document.getElementById("model-source-sel")?.value || "uploaded";
+  let filtered = modelsCache.filter(m => (m.source || "uploaded") === source);
+  if (source === "trained") {
+    modelSel.setItems(filtered.map(m=>{
+      const meta=[m.version_tag,m.model_type,m.dataset_name].filter(Boolean).join(" | ");
+      return {value:m.id,label:meta?`${m.name} (${meta})`:m.name};
+    }),"— select trained model —");
+  } else {
+    modelSel.setItems(filtered.map(m=>({value:m.id,label:m.name})),"— select model —");
+  }
+}
+
+window.onModelSourceChange = async function() {
+  const val = document.getElementById("model-source-sel").value;
+  const mc = document.getElementById("model-select-container");
+  const fc = document.getElementById("fresh-model-container");
+  
+  selectedModelId = null;
+  selectedDatasetId = null;
+  modelValid = false;
+  modelPreflightOk = false;
+  
+  // Always clear previous model selections and info
+  document.getElementById("model-info").classList.remove("show");
+  document.getElementById("model-info").style.display="none";
+  document.getElementById("model-hint").className="path-hint";
+  document.getElementById("model-hint").textContent="";
+  resetRequirements();
+  document.getElementById("m5-hyperparams-row").style.display="none";
+  if (typeof modelSel !== 'undefined') modelSel.setValid(false);
+  
+  if (val === "fresh") {
+    mc.style.display = "none";
+    fc.style.display = "block";
+    document.getElementById("btn-pipeline").disabled = false;
+    document.getElementById("btn-train").disabled = true;
+    document.getElementById("btn-run").disabled = true;
+    
+    const pMode = document.getElementById("pipeline-mode");
+    if (pMode) {
+      pMode.value = "train";
+      const infOpt = pMode.querySelector('option[value="inference"]');
+      if (infOpt) {
+        infOpt.disabled = true;
+        infOpt.style.display = "none";
+      }
+    }
+
+    
+    const datasets=await fetch(`${BACKEND}/api/datasets`).then(r=>r.json());
+    datasetsCache=datasets;
+    
+    if(datasetsCache && datasetsCache.length){
+      datasetSel.setValue("");
+      datasetSel.setItems(datasetsCache.map(d=>({value:d.id,label:d.name})),"— select dataset —");
+      datasetSel.setDisabled(false);
+    } else {
+      datasetSel.setItems([],"— no datasets —");
+      datasetSel.setDisabled(true);
+    }
+    document.getElementById("model-name").textContent = "Fresh Model";
+  } else {
+    mc.style.display = "block";
+    fc.style.display = "none";
+    populateModelDropdown();
+    modelSel.setValue("");
+    datasetSel.setItems([], "— select model first —");
+    datasetSel.setDisabled(true);
+    document.getElementById("btn-pipeline").disabled = true;
+    document.getElementById("btn-train").disabled = true;
+    document.getElementById("btn-run").disabled = true;
+    document.getElementById("model-name").textContent = "—";
+    
+    const pMode = document.getElementById("pipeline-mode");
+    if (pMode) {
+      const infOpt = pMode.querySelector('option[value="inference"]');
+      if (infOpt) {
+        infOpt.disabled = false;
+        infOpt.style.display = "";
+      }
+    }
+  }
+  
+  syncButtons();
+}
+
+window.onFreshModelTypeChange = function() {
+  const sel = document.getElementById("fresh-model-type");
+  if (!sel) return;
+  const text = sel.options[sel.selectedIndex].text;
+  const label = document.getElementById("m5-hyperparams-label");
+  if (label) label.textContent = `M5 Hyperparameters (${text})`;
 }
 
 function resetRequirements(){
@@ -1616,6 +1768,7 @@ async function onModelSelected(v){
   document.getElementById("model-hint").className="path-hint";
   resetRequirements();
   modelSel.setValid(false);
+  datasetSel.setValue("");
   datasetSel.setItems([],"— select model first —");
   datasetSel.setDisabled(true);
   syncButtons();
@@ -1831,7 +1984,23 @@ async function loadJobDetail(jobId){
     document.getElementById('metrics-strip').classList.add('show');
     logOffset=logRes.size||0; renderFullLog(logRes.log);
     if(job.status==="running"){document.getElementById('readonly-banner').classList.remove('show');document.getElementById('main-title').textContent=`Job #${jobId} — live`;clearForecast();startPoller(jobId)}
-    else{document.getElementById('readonly-banner').classList.add('show');stopPoller();job.status==="done"?tryLoadForecast(jobId):clearForecast()}
+    else{
+      document.getElementById('readonly-banner').classList.add('show');
+      stopPoller();
+      job.status==="done"?tryLoadForecast(jobId):clearForecast();
+      // Show Save Model panel for completed train/pipeline jobs
+      const savePanel=document.getElementById("save-model-panel");
+      const successEl=document.getElementById("save-model-success");
+      const errorEl=document.getElementById("save-model-error");
+      if(savePanel){
+        if(job.status==="done" && ["train","pipeline"].includes(job.type) && successEl.style.display==="none"){
+          savePanel.style.display="";
+          errorEl.style.display="none";
+        } else {
+          savePanel.style.display="none";
+        }
+      }
+    }
     syncButtons();
   }catch(_){logBox.innerHTML='<p class="fail">&gt; could not load job</p>'}
 }
@@ -1877,13 +2046,17 @@ document.getElementById("btn-pipeline").addEventListener("click",async()=>{
   btn.disabled=true; btn.textContent="⬡ Starting…";
   try{
     const isM5Bundle=isM5BundleDataset(selectedDataset);
-    const endpoint=isM5Bundle?'/api/m5/trigger':'/api/pipeline';
-    if(!isM5Bundle&&(!modelValid||!selectedModelId)){toast("error","Select a model","");return}
+    const sourceVal = document.getElementById("model-source-sel")?.value;
+    const isFresh = sourceVal === "fresh";
+    const useM5Pipeline = isM5Bundle || isFresh;
+    const endpoint=useM5Pipeline?'/api/m5/trigger':'/api/pipeline';
+    if(!useM5Pipeline&&(!modelValid||!selectedModelId)){toast("error","Select a model",""); btn.disabled=false; btn.textContent="⬡ Pipeline"; return;}
     const mode = document.getElementById("pipeline-mode")?.value || "train";
-    const body=isM5Bundle
+    const body=useM5Pipeline
       ? {
           datasetId:selectedDatasetId,
           runId:`m5_${Date.now()}`,
+          version: sourceVal === "trained" ? (modelsCache.find(m => m.id === selectedModelId)?.version_tag) : undefined,
           conf: {
             learning_rate: document.getElementById("m5-lr")?.value,
             n_estimators: document.getElementById("m5-nest")?.value,
@@ -1899,6 +2072,49 @@ document.getElementById("btn-pipeline").addEventListener("click",async()=>{
     else toast("done",isM5Bundle?"M5 pipeline triggered":"Pipeline triggered",`DAG run: ${data.dagRunId||data.dag_run_id}`);
   }catch(e){toast("error","Could not reach server",e.message)}
   finally{btn.disabled=false;btn.textContent="⬡ Pipeline"}
+});
+
+document.getElementById("btn-save-model")?.addEventListener("click", async () => {
+  if (!viewingJobId) return;
+  const inputEl = document.getElementById("save-model-name-input");
+  const newName = inputEl.value.trim();
+  if (!newName) {
+    document.getElementById("save-model-error").style.display = "";
+    document.getElementById("save-model-error").textContent = "Please enter a model name";
+    return;
+  }
+  const btn = document.getElementById("btn-save-model");
+  btn.disabled = true; btn.textContent = "Saving...";
+  try {
+    const res = await fetch(`${BACKEND}/api/jobs/${viewingJobId}/save-model`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: newName, modelName: newName })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      document.getElementById("save-model-error").style.display = "";
+      document.getElementById("save-model-error").textContent = data.error || "Save failed";
+    } else {
+      document.getElementById("save-model-success").style.display = "";
+      document.getElementById("save-model-error").style.display = "none";
+      btn.style.display = "none";
+      inputEl.disabled = true;
+      loadModels().then(() => {
+        const sourceSel = document.getElementById("model-source-sel");
+        if (sourceSel && sourceSel.value !== "trained") {
+          sourceSel.value = "trained";
+          sourceSel.dispatchEvent(new Event("change"));
+        }
+      });
+      toast("done", "Model Saved", `Model registered as ${newName}`);
+    }
+  } catch(e) {
+    document.getElementById("save-model-error").style.display = "";
+    document.getElementById("save-model-error").textContent = e.message;
+  } finally {
+    if(btn.style.display!=="none"){btn.disabled = false; btn.textContent = "💾 Save as Trained Model";}
+  }
 });
 
 // ══ SCHEDULES — grouped by model×dataset ══════════════════════════════════════
