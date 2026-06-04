@@ -39,7 +39,7 @@ async function goTo(page: Page, view: NavKey) {
     VIEW_ID[view],
     { timeout: 5000 },
   );
-  await page.waitForLoadState('networkidle');
+  await page.waitForLoadState('domcontentloaded');
 }
 
 function trackErrors(page: Page): () => string[] {
@@ -55,7 +55,7 @@ function trackErrors(page: Page): () => string[] {
 test.describe('UI — smoke suite', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
-    await page.waitForLoadState('networkidle');
+    await page.waitForLoadState('domcontentloaded');
   });
 
   // ── Page load ──────────────────────────────────────────────────────────
@@ -63,13 +63,13 @@ test.describe('UI — smoke suite', () => {
   test('app loads without JS errors', async ({ page }) => {
     const getErrors = trackErrors(page);
     await page.goto('/');
-    await page.waitForLoadState('networkidle');
+    await page.waitForLoadState('domcontentloaded');
     await page.waitForTimeout(400);
     expect(getErrors()).toHaveLength(0);
   });
 
-  test('page title is "AI Model Launcher"', async ({ page }) => {
-    await expect(page).toHaveTitle('AI Model Launcher');
+  test('page title is "Simultaneous Predictive AI Launcher"', async ({ page }) => {
+    await expect(page).toHaveTitle('Simultaneous Predictive AI Launcher');
   });
 
   test('sidebar is visible on load', async ({ page }) => {
@@ -104,7 +104,7 @@ test.describe('UI — smoke suite', () => {
     });
 
     test('"Add Model" button is visible', async ({ page }) => {
-      const btn = page.locator('#view-models .btn-add');
+      const btn = page.getByRole('button', { name: 'Add Model' });
       await expect(btn).toBeVisible();
       await expect(btn).toHaveText('Add Model');
     });
@@ -142,7 +142,7 @@ test.describe('UI — smoke suite', () => {
     });
 
     test('"Add Dataset" button is visible', async ({ page }) => {
-      const btn = page.locator('#view-datasets .btn-add');
+      const btn = page.getByRole('button', { name: 'Add Dataset' });
       await expect(btn).toBeVisible();
       await expect(btn).toHaveText('Add Dataset');
     });
@@ -242,21 +242,21 @@ test.describe('UI — smoke suite', () => {
     });
   });
 
-  // ── Schedule Log view ──────────────────────────────────────────────────
+  // ── Accuracy Records view ───────────────────────────────────────────────
 
-  test.describe('Schedule Log view', () => {
+  test.describe('Accuracy Records view', () => {
     test.beforeEach(async ({ page }) => { await goTo(page, 'pipeline'); });
 
     test('#view-pipeline gets .active class', async ({ page }) => {
       await expect(page.locator('#view-pipeline')).toHaveClass(/active/);
     });
 
-    test('main title shows "Schedule Log"', async ({ page }) => {
-      await expect(page.locator('#main-title')).toHaveText('Schedule Log');
+    test('main title shows "Accuracy Records"', async ({ page }) => {
+      await expect(page.locator('#main-title')).toHaveText('Accuracy Records');
     });
 
-    test('subtitle mentions launcher_pipeline', async ({ page }) => {
-      await expect(page.locator('.ph-toolbar-subtitle')).toContainText('launcher_pipeline');
+    test('subtitle mentions pipeline runs', async ({ page }) => {
+      await expect(page.locator('#view-pipeline')).toContainText('All pipeline run results');
     });
 
     test('stat strip container is in the DOM', async ({ page }) => {
@@ -294,7 +294,7 @@ test.describe('UI — smoke suite', () => {
         () => document.querySelector('#view-job')?.classList.contains('active'),
         { timeout: 5000 },
       );
-      await page.waitForLoadState('networkidle');
+      await page.waitForLoadState('domcontentloaded');
     });
 
     test('#view-job gets .active class', async ({ page }) => {
@@ -350,10 +350,10 @@ test.describe('UI — smoke suite', () => {
 
 // ── Sidebar collapse ──────────────────────────────────────────────────────────
 
-test.describe('Sidebar collapse', () => {
+  test.describe('Sidebar collapse', () => {
   test('#btn-collapse toggles .collapsed on #sidebar', async ({ page }) => {
     await page.goto('/');
-    await page.waitForLoadState('networkidle');
+    await page.waitForLoadState('domcontentloaded');
 
     const sidebar = page.locator('#sidebar');
     const btn     = page.locator('#btn-collapse');
@@ -369,7 +369,7 @@ test.describe('Sidebar collapse', () => {
 
   test('nav labels get opacity:0 style when collapsed', async ({ page }) => {
     await page.goto('/');
-    await page.waitForLoadState('networkidle');
+    await page.waitForLoadState('domcontentloaded');
 
     // Ensure collapsed
     const sidebar = page.locator('#sidebar');
@@ -392,7 +392,7 @@ test.describe('Sidebar collapse', () => {
 test.describe('Dataset add flow', () => {
   test('name and path fields accept input', async ({ page }) => {
     await page.goto('/');
-    await page.waitForLoadState('networkidle');
+    await page.waitForLoadState('domcontentloaded');
     await page.click('#nav-datasets');
     await page.waitForFunction(
       () => document.querySelector('#view-datasets')?.classList.contains('active'),
@@ -407,7 +407,7 @@ test.describe('Dataset add flow', () => {
 
   test('submitting empty name shows error toast', async ({ page }) => {
     await page.goto('/');
-    await page.waitForLoadState('networkidle');
+    await page.waitForLoadState('domcontentloaded');
     await page.click('#nav-datasets');
     await page.waitForFunction(
       () => document.querySelector('#view-datasets')?.classList.contains('active'),
@@ -415,7 +415,7 @@ test.describe('Dataset add flow', () => {
 
     // Make sure name is empty
     await page.fill('#dataset-add-name', '');
-    await page.click('#view-datasets .btn-add');
+    await page.getByRole('button', { name: 'Add Dataset' }).click();
     await page.waitForTimeout(300);
 
     await expect(page.locator('#toast')).toHaveClass(/show/);
@@ -428,7 +428,7 @@ test.describe('Dataset add flow', () => {
 test.describe('Job history search', () => {
   test('search returns empty state for nonsense query', async ({ page }) => {
     await page.goto('/');
-    await page.waitForLoadState('networkidle');
+    await page.waitForLoadState('domcontentloaded');
     await page.click('#nav-list');
     await page.waitForFunction(
       () => document.querySelector('#view-list')?.classList.contains('active'),
@@ -445,7 +445,7 @@ test.describe('Job history search', () => {
 
   test('clearing search restores #jobs-count text', async ({ page }) => {
     await page.goto('/');
-    await page.waitForLoadState('networkidle');
+    await page.waitForLoadState('domcontentloaded');
     await page.click('#nav-list');
     await page.waitForFunction(
       () => document.querySelector('#view-list')?.classList.contains('active'),
@@ -466,7 +466,7 @@ test.describe('Job history search', () => {
 test.describe('Clock and footer', () => {
   test('clock shows HH:MM:SS after 1.5s', async ({ page }) => {
     await page.goto('/');
-    await page.waitForLoadState('networkidle');
+    await page.waitForLoadState('domcontentloaded');
     await page.waitForTimeout(1500);
     await expect(page.locator('#clock')).toHaveText(/\d{2}:\d{2}:\d{2}/);
   });
