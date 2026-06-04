@@ -8,6 +8,8 @@ __pycache__/
 experiments/
 .env
 airflow-launcher/dags/part_0000.csv
+notebook_code.py
+test_model_wrapper.py
 
 # Playwright
 /test-results/

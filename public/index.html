@@ -1105,6 +1105,7 @@ let allAccuracyRows   = []; // for filter
 let rowPublishContext  = null; // { modelName, modelId, jobId, accuracy }
 let modelPreflightOk   = true;
 let requirementsTimer  = null;
+let forecastRetryTimer = null;
 
 function showVersionForecast(modelId, tag, jobId){
   const model=modelsCache.find(m=>m.id===modelId);
@@ -1884,8 +1885,35 @@ async function triggerDatasetModal(id){
 }
 
 // ── forecast ──────────────────────────────────────────────────────────────────
-function tryLoadForecast(jobId){ const panel=document.getElementById('forecast-panel'),img=document.getElementById('forecast-img'); if(!jobId){panel.classList.remove('show');return} const url=`${BACKEND}/api/jobs/${jobId}/forecast.png?t=${Date.now()}`; img.onload=()=>panel.classList.add('show'); img.onerror=()=>{panel.classList.remove('show');img.removeAttribute('src')}; img.src=url }
-function clearForecast(){ const panel=document.getElementById('forecast-panel'),img=document.getElementById('forecast-img'); panel.classList.remove('show'); img.removeAttribute('src') }
+function stopForecastRetry(){
+  if(forecastRetryTimer){
+    clearTimeout(forecastRetryTimer);
+    forecastRetryTimer = null;
+  }
+}
+function tryLoadForecast(jobId, attempt = 0){
+  const panel=document.getElementById('forecast-panel'),img=document.getElementById('forecast-img');
+  if(!jobId){
+    stopForecastRetry();
+    panel.classList.remove('show');
+    return;
+  }
+  const url=`${BACKEND}/api/jobs/${jobId}/forecast.png?t=${Date.now()}`;
+  img.onload=()=>{
+    stopForecastRetry();
+    panel.classList.add('show');
+  };
+  img.onerror=()=>{
+    img.removeAttribute('src');
+    panel.classList.remove('show');
+    if(attempt < 12){
+      stopForecastRetry();
+      forecastRetryTimer = setTimeout(() => tryLoadForecast(jobId, attempt + 1), 1500);
+    }
+  };
+  img.src=url;
+}
+function clearForecast(){ stopForecastRetry(); const panel=document.getElementById('forecast-panel'),img=document.getElementById('forecast-img'); panel.classList.remove('show'); img.removeAttribute('src') }
 
 // ── view switching ────────────────────────────────────────────────────────────
 const VIEW_TITLES={list:'Job History',job:'Launcher',models:'Models',datasets:'Datasets',schedules:'Schedules',pipeline:'Accuracy Records',publish:'Publish'};
@@ -2624,6 +2652,10 @@ async function loadPipelineHistory(){
     if(!modelsCache.length) modelsCache=await fetch(`${BACKEND}/api/models`).then(r=>r.json());
     const rows=await fetch(`${BACKEND}/api/accuracy/all`).then(r=>r.json());
     allAccuracyRows=rows;
+    const mSel=document.getElementById('ar-filter-model');
+    const dSel=document.getElementById('ar-filter-dataset');
+    if(mSel) mSel.value='';
+    if(dSel) dSel.value='';
     populateArFilters(rows);
     applyArFilters();
   }catch(e){

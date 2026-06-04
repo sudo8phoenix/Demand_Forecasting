@@ -126,9 +126,10 @@ def _run_m5(command: str, **ctx) -> None:
                 print("[m5_airflow] Could not determine launcher job id for forecast upload")
             
             try:
+                dataset_name = _conf(ctx, "dataset_name", "") or _conf(ctx, "bundle_dir", "").rstrip("/").split("/")[-1] or "m5_bundle"
                 metrics = {
                     "model_name": "m5_inference",
-                    "dataset_name": "m5_bundle",
+                    "dataset_name": dataset_name,
                     "smape": smape_val,
                     "rmse": rmse_val,
                     "wape": wape_val,

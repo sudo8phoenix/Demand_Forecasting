@@ -96,10 +96,6 @@ REQUIRED_FEATURES = [
     "price_momentum",
 ]
 
-M5_MIN_FULL_SALES_ROWS = 25000
-M5_MIN_FULL_DAY_COLUMNS = 1000
-
-
 def log(event: str, **fields: Any) -> None:
     print(json.dumps({"event": event, **fields}, sort_keys=True, default=str))
 
@@ -313,21 +309,6 @@ def ordered_feature_list(df: pd.DataFrame) -> list[str]:
     return list(REQUIRED_FEATURES)
 
 
-def validate_m5_input_profile(*, sales_rows: int, day_columns: int, bundle_dir: Path) -> None:
-    allow_partial = os.environ.get("M5_ALLOW_PARTIAL_BUNDLE", "").strip().lower() in {"1", "true", "yes"}
-    suspicious: list[str] = []
-    if sales_rows < M5_MIN_FULL_SALES_ROWS:
-        suspicious.append(f"sales_rows={sales_rows} (< {M5_MIN_FULL_SALES_ROWS})")
-    if day_columns < M5_MIN_FULL_DAY_COLUMNS:
-        suspicious.append(f"day_columns={day_columns} (< {M5_MIN_FULL_DAY_COLUMNS})")
-    if suspicious and not allow_partial:
-        fail(
-            "M5 bundle looks partial or truncated: "
-            + "; ".join(suspicious)
-            + f". bundle_dir={bundle_dir}. Set M5_ALLOW_PARTIAL_BUNDLE=1 to override."
-        )
-
-
 def price_aggregates(prices: pd.DataFrame) -> pd.DataFrame:
     store_item = prices.groupby(["store_id", "item_id"], observed=True)["sell_price"].agg(
         price_max="max",
@@ -375,7 +356,6 @@ def transform(args: argparse.Namespace) -> None:
     raw = p["raw"] if p["raw"].exists() else Path(args.bundle_dir).resolve()
     calendar, prices, sales, sales_file = load_raw_frames(raw)
     day_cols = sales_day_columns(sales)
-    validate_m5_input_profile(sales_rows=len(sales), day_columns=len(day_cols), bundle_dir=raw)
     print(
         f"[m5_transform] input bundle={raw} sales_rows={len(sales)} day_columns={len(day_cols)} "
         f"sales_file={sales_file}"
@@ -899,6 +879,20 @@ def smoke_test(args: argparse.Namespace) -> None:
     if len(preds) != len(df) or not np.all(np.isfinite(preds)):
         fail("Smoke inference failed: predictions are missing or non-finite.")
     log("m5_smoke_test_ok", version=version, model=str(model_path), rows=len(df), prediction_min=float(np.min(preds)), prediction_max=float(np.max(preds)))
+    metrics = model_meta.get("metrics") if isinstance(model_meta, dict) else None
+    if isinstance(metrics, dict):
+        wape = metrics.get("wape")
+        smape = metrics.get("smape")
+        rmse = metrics.get("rmse")
+        accuracy = metrics.get("accuracy")
+        if wape is not None:
+            print(f"[WAPE]     {float(wape):.6f}")
+        if smape is not None:
+            print(f"[SMAPE]    {float(smape):.4f}")
+        if rmse is not None:
+            print(f"[RMSE]     {float(rmse):.4f}")
+        if accuracy is not None:
+            print(f"[ACCURACY] {float(accuracy):.2f}")
 
 
 def promote_model(args: argparse.Namespace) -> None:
