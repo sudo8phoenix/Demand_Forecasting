@@ -1,0 +1,80 @@
+{
+  "active_model_path": "/app/models/m5_versions/m5_1780640958078/model.joblib",
+  "active_version": "m5_1780640958078",
+  "history": [
+    {
+      "at": "2026-06-05T05:58:50Z",
+      "event": "promote",
+      "previous": null,
+      "version": "m5_1780639108810"
+    },
+    {
+      "at": "2026-06-05T06:03:15Z",
+      "event": "promote",
+      "previous": "m5_1780639108810",
+      "version": "m5_1780639381093"
+    },
+    {
+      "at": "2026-06-05T06:05:05Z",
+      "event": "promote",
+      "previous": "m5_1780639381093",
+      "version": "m5_1780639490792"
+    },
+    {
+      "at": "2026-06-05T06:08:58Z",
+      "event": "promote",
+      "previous": "m5_1780639490792",
+      "version": "m5_1780639724307"
+    },
+    {
+      "at": "2026-06-05T06:11:18Z",
+      "event": "promote",
+      "previous": "m5_1780639724307",
+      "version": "m5_1780639864313"
+    },
+    {
+      "at": "2026-06-05T06:12:37Z",
+      "event": "promote",
+      "previous": "m5_1780639864313",
+      "version": "m5_1780639942596"
+    },
+    {
+      "at": "2026-06-05T06:13:58Z",
+      "event": "promote",
+      "previous": "m5_1780639942596",
+      "version": "m5_1780640024713"
+    },
+    {
+      "at": "2026-06-05T06:16:20Z",
+      "event": "promote",
+      "previous": "m5_1780640024713",
+      "version": "m5_1780640165512"
+    },
+    {
+      "at": "2026-06-05T06:20:59Z",
+      "event": "promote",
+      "previous": "m5_1780640165512",
+      "version": "m5_1780640444994"
+    },
+    {
+      "at": "2026-06-05T06:28:38Z",
+      "event": "promote",
+      "previous": "m5_1780640444994",
+      "version": "m5_1780640904928"
+    },
+    {
+      "at": "2026-06-05T06:29:09Z",
+      "event": "promote",
+      "previous": "m5_1780640904928",
+      "version": "m5_1780640936295"
+    },
+    {
+      "at": "2026-06-05T06:29:32Z",
+      "event": "promote",
+      "previous": "m5_1780640936295",
+      "version": "m5_1780640958078"
+    }
+  ],
+  "previous_active_version": "m5_1780640936295",
+  "updated_at": "2026-06-05T06:29:32Z"
+}

@@ -1,0 +1,8 @@
+{
+  "name": "m5_2",
+  "model_type": "pkl_folder",
+  "train_script": "train_wrapper.py",
+  "run_script": "run_wrapper.py",
+  "dataset_param": "--dataset",
+  "model_param": "--model"
+}

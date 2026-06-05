@@ -1,0 +1,14 @@
+{
+  "name": "lightgbm_validation_model_1",
+  "source": "trained",
+  "source_kind": "pipeline",
+  "parent_model_id": null,
+  "parent_model_name": "",
+  "original_model_id": null,
+  "job_id": 62,
+  "source_job_id": 62,
+  "dataset_name": "m5bundle",
+  "created_at": "2026-06-05T06:17:18.031Z",
+  "artifact_hash_sha256": "98f72e48b134f425a525fb4f76d5905b718cc5d41aeaefdb41f8fecd037cd504",
+  "artifact_path": "model.joblib"
+}

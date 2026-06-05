@@ -1,0 +1,14 @@
+{
+  "name": "m5_1",
+  "source": "trained",
+  "source_kind": "pipeline",
+  "parent_model_id": null,
+  "parent_model_name": "",
+  "original_model_id": null,
+  "job_id": 55,
+  "source_job_id": 55,
+  "dataset_name": "m5bundle",
+  "created_at": "2026-06-05T06:05:16.038Z",
+  "artifact_hash_sha256": "477f0ebfd65c5e2a89d85194904ce603ba772a51ad48ad0de3261dc920205c67",
+  "artifact_path": "model.joblib"
+}

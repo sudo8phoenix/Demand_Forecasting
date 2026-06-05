@@ -531,7 +531,7 @@ function recordAccuracy(modelName, datasetName, smape, wape, rmse, jobId, trainJ
 
 // ── MinIO ───────────────────────────────────────────────────────────────────────
 const Minio = require("minio");
-const minioClient = new Minio.Client({
+let minioClient = new Minio.Client({
   endPoint:  MINIO_ENDPOINT,
   port:      MINIO_PORT,
   useSSL:    false,
@@ -3484,6 +3484,133 @@ async function readModelMeta(folderName) {
   } catch (_) { return { latest: null, versions: [] }; }
 }
 
+function normalizePublishedVersionTag(input) {
+  const tag = String(input || "").trim();
+  if (!tag || tag.includes("/") || tag.includes("\\") || tag === "." || tag === "..") return null;
+  return tag;
+}
+
+function decodeWildcardPath(input) {
+  const raw = String(input || "");
+  try { return decodeURIComponent(raw); } catch (_) { return null; }
+}
+
+function validatePublishedRelativePath(input) {
+  const decoded = decodeWildcardPath(input);
+  if (decoded == null) return { ok: false, status: 400, error: "Invalid file path" };
+  const slashNormalized = decoded.replace(/\\/g, "/").replace(/^\/+/, "");
+  if (!slashNormalized) return { ok: false, status: 400, error: "File path is required" };
+  if (slashNormalized === "finetuned" || slashNormalized.startsWith("finetuned/")) {
+    return { ok: false, status: 404, error: "File not found" };
+  }
+  const relative = safeRelativePath(slashNormalized);
+  if (!relative) return { ok: false, status: 400, error: "Invalid file path" };
+  const normalized = path.posix.normalize(relative);
+  if (normalized !== relative || normalized.startsWith("../") || normalized === ".." || normalized.startsWith("/")) {
+    return { ok: false, status: 400, error: "Invalid file path" };
+  }
+  return { ok: true, relativePath: normalized };
+}
+
+function buildPublishedVersionFilePath(modelId, tag, relativePath) {
+  const encodedRelative = String(relativePath || "")
+    .split("/")
+    .map(part => encodeURIComponent(part))
+    .join("/");
+  return `/api/models/${encodeURIComponent(String(modelId))}/versions/${encodeURIComponent(tag)}/files/${encodedRelative}`;
+}
+
+function buildPublishedVersionFileUrl(req, modelId, tag, relativePath) {
+  const relativeUrl = buildPublishedVersionFilePath(modelId, tag, relativePath);
+  const forwardedProto = req.get && req.get("x-forwarded-proto");
+  const protocol = (forwardedProto ? forwardedProto.split(",")[0].trim() : req.protocol) || "http";
+  const host = req.get ? req.get("host") : "";
+  return host ? `${protocol}://${host}${relativeUrl}` : relativeUrl;
+}
+
+function publishedFileContentType(filePath) {
+  switch (path.extname(filePath).toLowerCase()) {
+    case ".json": return "application/json; charset=utf-8";
+    case ".txt":
+    case ".md":
+    case ".py":
+    case ".sh":
+    case ".yaml":
+    case ".yml":
+    case ".toml":
+    case ".cfg":
+    case ".ini":
+      return "text/plain; charset=utf-8";
+    case ".png": return "image/png";
+    case ".jpg":
+    case ".jpeg": return "image/jpeg";
+    case ".csv": return "text/csv; charset=utf-8";
+    case ".joblib":
+    case ".pkl":
+    case ".pt":
+    case ".pth":
+    case ".ckpt":
+    case ".bin":
+    case ".safetensors":
+      return "application/octet-stream";
+    default:
+      return "application/octet-stream";
+  }
+}
+
+function isMissingMinioObjectError(error) {
+  return !!error && (
+    error.code === "NoSuchKey" ||
+    error.code === "NoSuchObject" ||
+    error.code === "NotFound" ||
+    error.statusCode === 404
+  );
+}
+
+async function listPublishedVersionFiles(req, modelId, folderName, versionTag, listObjects = minioListObjects) {
+  const prefix = `${folderName}/${versionTag}/`;
+  try {
+    let objects = await listObjects(BUCKETS.models, prefix);
+    objects = objects.filter(o => !o.name.includes("/finetuned/"));
+    return objects.map(obj => {
+      const relativePath = obj.name.replace(prefix, "");
+      return {
+        name: relativePath,
+        size: obj.size,
+        url: buildPublishedVersionFileUrl(req, modelId, versionTag, relativePath),
+      };
+    });
+  } catch (_) {
+    return [];
+  }
+}
+
+async function streamPublishedVersionFile(res, folderName, tag, relativePath, client = minioClient) {
+  const objectKey = `${folderName}/${tag}/${relativePath}`;
+  try {
+    const stat = await client.statObject(BUCKETS.models, objectKey);
+    const stream = await client.getObject(BUCKETS.models, objectKey);
+    res.setHeader("Content-Type", publishedFileContentType(relativePath));
+    res.setHeader("Content-Disposition", `attachment; filename="${path.basename(relativePath).replace(/"/g, "")}"`);
+    if (stat && typeof stat.size === "number") res.setHeader("Content-Length", String(stat.size));
+    stream.on("error", (e) => {
+      console.error(`[download] stream error for ${objectKey}:`, e.message);
+      if (!res.headersSent) res.status(500).json({ error: "Failed to read file" });
+      else res.destroy(e);
+    });
+    stream.pipe(res);
+    return true;
+  } catch (e) {
+    if (isMissingMinioObjectError(e)) {
+      res.status(404).json({ error: "File not found" });
+      return false;
+    }
+    console.error(`[download] object fetch error for ${objectKey}:`, e.message);
+    res.status(500).json({ error: "Failed to download file" });
+    return false;
+  }
+}
+
 app.post("/api/models/:id/publish", async (req, res) => {
   const id    = parseInt(req.params.id);
   const model = dbGet(`SELECT * FROM models WHERE id = ?`, [id]);
@@ -3543,22 +3670,11 @@ app.get("/api/models/:id/versions", async (req, res) => {
 
   const folderName = safeModelFolderName(model.name);
   const meta       = await readModelMeta(folderName);
-  const EXPIRY     = 3600;
-
-  async function versionFiles(versionTag) {
-    const prefix = `${folderName}/${versionTag}/`;
-    try {
-      let objects = await minioListObjects(BUCKETS.models, prefix);
-      objects = objects.filter(o => !o.name.includes("/finetuned/"));
-      return await Promise.all(objects.map(async obj => {
-        const url = await minioClient.presignedGetObject(BUCKETS.models, obj.name, EXPIRY);
-        return { name: obj.name.replace(prefix, ""), size: obj.size, url };
-      }));
-    } catch (_) { return []; }
-  }
-
-  const versionsWithFiles = await Promise.all((meta.versions || []).map(async v => ({ ...v, files: await versionFiles(v.tag) })));
-  const vlatestFiles = await versionFiles("vlatest");
+  const versionsWithFiles = await Promise.all((meta.versions || []).map(async v => ({
+    ...v,
+    files: await listPublishedVersionFiles(req, id, folderName, v.tag),
+  })));
+  const vlatestFiles = await listPublishedVersionFiles(req, id, folderName, "vlatest");
   res.json({ latest: meta.latest, versions: versionsWithFiles, vlatest: vlatestFiles });
 });
 
@@ -3612,15 +3728,27 @@ app.get("/api/models/:id/versions/:tag/download", async (req, res) => {
     let objects = await minioListObjects(BUCKETS.models, prefix);
     objects = objects.filter(o => !o.name.includes("/finetuned/"));
     if (!objects.length) return res.status(404).json({ error: `Version "${tag}" not found` });
-    const files = await Promise.all(objects.map(async obj => {
-      const url = await minioClient.presignedGetObject(BUCKETS.models, obj.name, 3600);
-      return { name: obj.name.replace(prefix, ""), size: obj.size, url };
-    }));
+    const files = await listPublishedVersionFiles(req, id, folderName, tag);
     res.json({ tag, files });
   } catch (e) {
     console.error(`[download] error:`, e.message);
     res.status(500).json({ error: e.message });
   }
+});
+
+app.get("/api/models/:id/versions/:tag/files/*", async (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const model = dbGet(`SELECT * FROM models WHERE id = ?`, [id]);
+  if (!model) return res.status(404).json({ error: "Model not found" });
+
+  const tag = normalizePublishedVersionTag(req.params.tag);
+  if (!tag) return res.status(400).json({ error: "Invalid version tag" });
+
+  const pathCheck = validatePublishedRelativePath(req.params[0]);
+  if (!pathCheck.ok) return res.status(pathCheck.status).json({ error: pathCheck.error });
+
+  const folderName = safeModelFolderName(model.name);
+  await streamPublishedVersionFile(res, folderName, tag, pathCheck.relativePath);
 });
 
 app.delete("/api/models/:id/versions/:tag", async (req, res) => {
@@ -3717,7 +3845,8 @@ function seedHardcodedDags() {
 }
 
 // ── Boot ────────────────────────────────────────────────────────────────────────
-initDb().then(() => {
+async function boot() {
+  await initDb();
   try { discoverLocalModels(); } catch (e) { console.warn(`[models] initial discovery failed: ${e.message}`); }
   const orphans = dbAll(`SELECT id FROM jobs WHERE status='running'`);
   if (orphans.length) {
@@ -3726,5 +3855,23 @@ initDb().then(() => {
   }
   seedHardcodedDags();
   initScheduler();
-  app.listen(PORT, "0.0.0.0", () => console.log(`AI Launcher → http://localhost:${PORT}`));
-});
+  return app.listen(PORT, "0.0.0.0", () => console.log(`AI Launcher → http://localhost:${PORT}`));
+}
+
+if (require.main === module) {
+  boot();
+}
+
+module.exports = {
+  app,
+  boot,
+  buildPublishedVersionFilePath,
+  buildPublishedVersionFileUrl,
+  isMissingMinioObjectError,
+  listPublishedVersionFiles,
+  normalizePublishedVersionTag,
+  publishedFileContentType,
+  streamPublishedVersionFile,
+  validatePublishedRelativePath,
+  __setMinioClientForTests(client) { minioClient = client; },
+};
