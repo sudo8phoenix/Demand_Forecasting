@@ -9,7 +9,11 @@
  * Sidebar:      #sidebar, #btn-collapse
  */
 
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import { test, expect, Page } from '@playwright/test';
+import { get, post, del, sleep, cleanupDataset, cleanupModel } from './helpers';
 
 // ── Navigation helper ─────────────────────────────────────────────────────────
 
@@ -46,6 +50,44 @@ function trackErrors(page: Page): () => string[] {
   const errors: string[] = [];
   page.on('pageerror', err => errors.push(err.message));
   return () => errors;
+}
+
+async function waitForJobDone(jobId: number, timeoutMs = 120000) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    const res = await get(`/api/jobs/${jobId}`);
+    expect(res.status).toBe(200);
+    const job = res.body as Record<string, unknown>;
+    if (job.status !== 'running') return job;
+    await sleep(1000);
+  }
+  throw new Error(`Timed out waiting for job ${jobId}`);
+}
+
+function createTempModelFixture(modelType = 'lightgbm') {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher_ui_model_name_'));
+  const script = `import os
+from pathlib import Path
+
+out_dir = Path(os.environ["JOB_OUTPUT_DIR"])
+out_dir.mkdir(parents=True, exist_ok=True)
+(out_dir / "artifact.txt").write_text("ok", encoding="utf-8")
+print("ok")
+`;
+  fs.writeFileSync(
+    path.join(dir, 'model.json'),
+    JSON.stringify({
+      name: 'temporary_model',
+      model_type: modelType,
+      train_script: 'train_wrapper.py',
+      run_script: 'run_wrapper.py',
+      dataset_param: '--dataset',
+      model_param: '--model',
+    }, null, 2),
+  );
+  fs.writeFileSync(path.join(dir, 'train_wrapper.py'), script);
+  fs.writeFileSync(path.join(dir, 'run_wrapper.py'), script);
+  return dir;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -281,6 +323,87 @@ test.describe('UI — smoke suite', () => {
       const getErrors = trackErrors(page);
       await page.waitForTimeout(1500);
       expect(getErrors()).toHaveLength(0);
+    });
+  });
+
+  test.describe('Accuracy Records labels', () => {
+    let tempModelDir: string;
+    let modelId: number;
+    let datasetId: number;
+    let jobId: number;
+    let savedName: string;
+    let savedModelId: number;
+    let accuracyId: number;
+
+    test.beforeAll(async () => {
+      tempModelDir = createTempModelFixture('lightgbm');
+      const datasetFile = path.join(tempModelDir, 'data.csv');
+      fs.writeFileSync(datasetFile, 'ds,value\n2024-01-01,1\n');
+
+      const modelRes = await post('/api/models', {
+        name: `__ui_display_model_${Date.now()}`,
+        path: tempModelDir,
+      });
+      expect(modelRes.status).toBe(201);
+      modelId = (modelRes.body as Record<string, unknown>).id as number;
+
+      const datasetRes = await post('/api/datasets', {
+        name: `__ui_display_dataset_${Date.now()}`,
+        path: datasetFile,
+      });
+      expect(datasetRes.status).toBe(201);
+      datasetId = (datasetRes.body as Record<string, unknown>).id as number;
+
+      const trainRes = await post('/api/train', {
+        modelId,
+        datasetId,
+        extraArgs: '',
+      });
+      expect(trainRes.status).toBe(202);
+      jobId = (trainRes.body as Record<string, unknown>).jobId as number;
+
+      const job = await waitForJobDone(jobId);
+      expect(job.status).toBe('done');
+
+      savedName = `Saved UI ${Date.now()}`;
+      const saveRes = await post(`/api/jobs/${jobId}/save-model`, { name: savedName });
+      expect(saveRes.status).toBe(201);
+      savedModelId = ((saveRes.body as Record<string, unknown>).model as Record<string, unknown>).id as number;
+
+      const accRes = await post('/api/accuracy', {
+        model_name: 'm5_pipeline_train',
+        dataset_name: (datasetRes.body as Record<string, unknown>).name as string,
+        smape: 9.87,
+        wape: 0.12,
+        rmse: 0.45,
+        job_id: jobId,
+        train_job_id: null,
+      });
+      expect(accRes.status).toBe(200);
+      accuracyId = (accRes.body as Record<string, unknown>).id as number;
+    });
+
+    test('run history shows a Job header, hides Train job, and renders friendly labels', async ({ page }) => {
+      await goTo(page, 'pipeline');
+      await page.waitForTimeout(1000);
+
+      const headers = await page.locator('.ph-hist-table th').allTextContents();
+      expect(headers).toContain('Job');
+      expect(headers).not.toContain('Train job');
+
+      const row = page.locator('#ph-hist-tbody tr').filter({ hasText: savedName }).first();
+      await expect(row).toBeVisible();
+      await expect(row).toContainText(savedName);
+      await expect(row).toContainText(new RegExp(`Train\\s+#${jobId}`));
+      await expect(row).not.toContainText('m5_pipeline_train');
+    });
+
+    test.afterAll(async () => {
+      if (accuracyId) await del(`/api/accuracy/${accuracyId}`);
+      if (savedModelId) await cleanupModel(savedModelId);
+      if (modelId) await cleanupModel(modelId);
+      if (datasetId) await cleanupDataset(datasetId);
+      try { fs.rmSync(tempModelDir, { recursive: true, force: true }); } catch { /* ok */ }
     });
   });
 
