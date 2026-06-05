@@ -163,6 +163,43 @@ def write_active_model_meta(
     print(f"[train] Artifact mtime:   {mtime_ms} ms")
 
 
+def write_validation_forecast_plot(
+    validation_predictions: pd.DataFrame,
+    output_dir: Path,
+    model_label: str,
+    target_col: str,
+    date_col: str | None = None,
+) -> None:
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+
+        plot_df = validation_predictions.copy()
+        if date_col and date_col in plot_df.columns:
+            plot_df = plot_df.sort_values(date_col).reset_index(drop=True)
+        else:
+            plot_df = plot_df.reset_index(drop=True)
+
+        plt.figure(figsize=(10, 5))
+        if target_col in plot_df.columns:
+            plt.plot(plot_df.index, plot_df[target_col], color="#e0e0e0", linewidth=1.2, label="Actual")
+        plt.plot(plot_df.index, plot_df["prediction"], color="#00d4ff", linewidth=1.5, label="Prediction")
+
+        plt.title(f"Validation Forecast ({model_label})", color="#333333")
+        plt.xlabel("Date" if date_col and date_col in plot_df.columns else "Validation Sample")
+        plt.ylabel("Target Value")
+        plt.grid(True, alpha=0.3)
+        plt.legend()
+
+        plot_path = output_dir / "forecast.png"
+        plt.savefig(plot_path, bbox_inches="tight", dpi=120)
+        plt.close()
+        print(f"[train] Forecast plot saved to: {plot_path}")
+    except Exception as e:
+        print(f"[train] Warning: Could not generate forecast plot: {e}")
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -754,35 +791,13 @@ def train(args: argparse.Namespace) -> None:
     pd.Series(feature_cols, name="feature").to_csv(output_dir / "feature_columns.csv", index=False)
     (output_dir / "config.json").write_text(json.dumps(asdict(config), indent=2), encoding="utf-8")
 
-    # -- Generate forecast plot for UI (Training mode) --
-    try:
-        import matplotlib
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt
-        
-        plot_df = validation_predictions.copy()
-        if config.date_col and config.date_col in plot_df.columns:
-            plot_df = plot_df.sort_values(config.date_col).reset_index(drop=True)
-        else:
-            plot_df = plot_df.sort_values("prediction").reset_index(drop=True)
-            
-        plt.figure(figsize=(10, 5))
-        if config.target_col in plot_df.columns:
-            plt.plot(plot_df.index, plot_df[config.target_col], color='#e0e0e0', linewidth=1.2, label='Actual')
-        plt.plot(plot_df.index, plot_df["prediction"], color='#00d4ff', linewidth=1.5, label='Prediction')
-        
-        plt.title(f"Validation Forecast ({config.model_name})", color='#333333')
-        plt.xlabel("Date" if config.date_col and config.date_col in plot_df.columns else "Validation Sample")
-        plt.ylabel("Target Value")
-        plt.grid(True, alpha=0.3)
-        plt.legend()
-        
-        plot_path = output_dir / "forecast.png"
-        plt.savefig(plot_path, bbox_inches='tight', dpi=120)
-        plt.close()
-        print(f"[train] Forecast plot saved to: {plot_path}")
-    except Exception as e:
-        print(f"[train] Warning: Could not generate forecast plot: {e}")
+    write_validation_forecast_plot(
+        validation_predictions=validation_predictions,
+        output_dir=output_dir,
+        model_label=config.model_name,
+        target_col=config.target_col,
+        date_col=config.date_col,
+    )
 
     print("Training complete.")
     print(f"Model bundle: {output_dir / 'model_bundle.joblib'}")
@@ -1305,6 +1320,14 @@ def pkl_train(args: argparse.Namespace) -> None:
             default=str,
         ),
         encoding="utf-8",
+    )
+
+    write_validation_forecast_plot(
+        validation_predictions=validation_predictions,
+        output_dir=output_dir,
+        model_label=Path(args.model_pkl).stem,
+        target_col=args.target_col,
+        date_col=args.date_col,
     )
 
     print_tagged_metrics(metrics)

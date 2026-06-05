@@ -26,6 +26,44 @@ import {
   sleep,
 } from './helpers';
 
+async function waitForJobDone(jobId: number, timeoutMs = 120000) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    const res = await get(`/api/jobs/${jobId}`);
+    expect(res.status).toBe(200);
+    const job = res.body as Record<string, unknown>;
+    if (job.status !== 'running') return job;
+    await sleep(1000);
+  }
+  throw new Error(`Timed out waiting for job ${jobId}`);
+}
+
+function createTempModelFixture(modelType = 'lightgbm') {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher_model_name_'));
+  const script = `import os
+from pathlib import Path
+
+out_dir = Path(os.environ["JOB_OUTPUT_DIR"])
+out_dir.mkdir(parents=True, exist_ok=True)
+(out_dir / "artifact.txt").write_text("ok", encoding="utf-8")
+print("ok")
+`;
+  fs.writeFileSync(
+    path.join(dir, 'model.json'),
+    JSON.stringify({
+      name: 'temporary_model',
+      model_type: modelType,
+      train_script: 'train_wrapper.py',
+      run_script: 'run_wrapper.py',
+      dataset_param: '--dataset',
+      model_param: '--model',
+    }, null, 2),
+  );
+  fs.writeFileSync(path.join(dir, 'train_wrapper.py'), script);
+  fs.writeFileSync(path.join(dir, 'run_wrapper.py'), script);
+  return dir;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Health / static
 // ─────────────────────────────────────────────────────────────────────────────
@@ -481,6 +519,121 @@ test.describe('Accuracy', () => {
     for (const row of rows) {
       expect(row.model_name).toBe('__test_model');
     }
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Display name resolution
+// ─────────────────────────────────────────────────────────────────────────────
+
+test.describe('Display name resolution', () => {
+  let tempModelDir: string;
+  let modelId: number;
+  let datasetId: number;
+  let accuracyDatasetName: string;
+  let jobId: number;
+  let savedDisplayName: string;
+  let savedModelId: number;
+  let accuracyId: number;
+
+  test.beforeAll(async () => {
+    tempModelDir = createTempModelFixture('lightgbm');
+    const datasetFile = path.join(tempModelDir, 'data.csv');
+    fs.writeFileSync(datasetFile, 'ds,value\n2024-01-01,1\n');
+
+    const modelRes = await post('/api/models', {
+      name: `__display_model_${Date.now()}`,
+      path: tempModelDir,
+    });
+    expect(modelRes.status).toBe(201);
+    modelId = (modelRes.body as Record<string, unknown>).id as number;
+
+    const datasetRes = await post('/api/datasets', {
+      name: `__display_dataset_${Date.now()}`,
+      path: datasetFile,
+    });
+    expect(datasetRes.status).toBe(201);
+    datasetId = (datasetRes.body as Record<string, unknown>).id as number;
+    accuracyDatasetName = (datasetRes.body as Record<string, unknown>).name as string;
+
+    const trainRes = await post('/api/train', {
+      modelId,
+      datasetId,
+      extraArgs: '',
+    });
+    expect(trainRes.status).toBe(202);
+    jobId = (trainRes.body as Record<string, unknown>).jobId as number;
+
+    const job = await waitForJobDone(jobId);
+    expect(job.status).toBe('done');
+  });
+
+  test('GET /api/jobs surfaces a friendly unsaved model label, then a saved model label after save-model', async () => {
+    const unsavedDetail = await get(`/api/jobs/${jobId}`);
+    expect(unsavedDetail.status).toBe(200);
+    expect((unsavedDetail.body as Record<string, unknown>).display_model_name).toBe('LightGBM');
+
+    const unsavedList = await get('/api/jobs');
+    expect(unsavedList.status).toBe(200);
+    const jobs = (unsavedList.body as Record<string, unknown>).jobs as Array<Record<string, unknown>>;
+    const jobRow = jobs.find(row => row.id === jobId);
+    expect(jobRow?.display_model_name).toBe('LightGBM');
+
+    const saveName = `Saved Friendly ${Date.now()}`;
+    savedDisplayName = saveName;
+    const saveRes = await post(`/api/jobs/${jobId}/save-model`, { name: saveName });
+    expect(saveRes.status).toBe(201);
+    savedModelId = ((saveRes.body as Record<string, unknown>).model as Record<string, unknown>).id as number;
+
+    const savedDetail = await get(`/api/jobs/${jobId}`);
+    expect(savedDetail.status).toBe(200);
+    expect((savedDetail.body as Record<string, unknown>).display_model_name).toBe(saveName);
+
+    const savedList = await get('/api/jobs');
+    expect(savedList.status).toBe(200);
+    const savedJobs = (savedList.body as Record<string, unknown>).jobs as Array<Record<string, unknown>>;
+    const savedJobRow = savedJobs.find(row => row.id === jobId);
+    expect(savedJobRow?.display_model_name).toBe(saveName);
+
+    const accRes = await post('/api/accuracy', {
+      model_name: 'm5_pipeline_train',
+      dataset_name: accuracyDatasetName,
+      smape: 12.34,
+      wape: 0.23,
+      rmse: 1.23,
+      job_id: jobId,
+      train_job_id: null,
+    });
+    expect(accRes.status).toBe(200);
+    accuracyId = (accRes.body as Record<string, unknown>).id as number;
+  });
+
+  test('GET /api/accuracy/all enriches rows with saved display names and job metadata', async () => {
+    const r = await get('/api/accuracy/all');
+    expect(r.status).toBe(200);
+    const rows = r.body as Array<Record<string, unknown>>;
+    const row = rows.find(entry => entry.id === accuracyId);
+    expect(row).toBeDefined();
+    expect(row?.display_model_name).toBeDefined();
+    expect(row?.display_model_name).toBe(savedDisplayName);
+    expect(row?.job_type).toBe('Train');
+    expect(row?.job_display_id).toBe(jobId);
+  });
+
+  test.afterAll(async () => {
+    if (accuracyId) {
+      await del(`/api/accuracy/${accuracyId}`);
+    }
+    if (savedModelId) {
+      await cleanupModel(savedModelId);
+    }
+    if (modelId) {
+      await cleanupModel(modelId);
+    }
+    if (datasetId) {
+      await cleanupDataset(datasetId);
+    }
+    try { fs.rmSync(tempModelDir, { recursive: true, force: true }); } catch { /* ok */ }
   });
 });
 

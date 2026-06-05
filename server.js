@@ -1374,10 +1374,206 @@ function fmtMs(ms) {
   const s = Math.floor(ms / 1000), m = Math.floor(s / 60);
   return m ? `${m}m ${s % 60}s` : `${s}s`;
 }
+function readJsonObjectIfExists(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch (_) {
+    return null;
+  }
+}
+function normalizeLabelToken(value) {
+  return String(value || "").trim().toLowerCase().replace(/[\s_-]+/g, "_");
+}
+function capitalizedLabel(value) {
+  const trimmed = String(value || "").trim();
+  if (!trimmed) return "";
+  return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+}
+function friendlyModelTypeName(modelType) {
+  const normalized = normalizeLabelToken(modelType);
+  if (!normalized) return "";
+  const known = {
+    random_forest: "Random Forest",
+    extra_trees: "Extra Trees",
+    hist_gradient_boosting: "Hist Gradient Boosting",
+    lightgbm: "LightGBM",
+    xgboost: "XGBoost",
+    chronos: "Chronos",
+    chronos_2: "Chronos",
+    chronos_bolt: "Chronos",
+    moirai: "Moirai",
+    timesfm: "TimesFM",
+    lag_llama: "Lag-Llama",
+    pipeline: "Pipeline",
+    train: "Train",
+    run: "Inference",
+    inference: "Inference",
+  };
+  if (known[normalized]) return known[normalized];
+  if (normalized.includes("chronos")) return "Chronos";
+  if (normalized.includes("lightgbm")) return "LightGBM";
+  if (normalized.includes("xgboost")) return "XGBoost";
+  if (normalized.includes("random_forest")) return "Random Forest";
+  if (normalized.includes("extra_trees")) return "Extra Trees";
+  if (normalized.includes("hist_gradient_boosting")) return "Hist Gradient Boosting";
+  if (normalized.includes("lag_llama")) return "Lag-Llama";
+  if (normalized.includes("moirai")) return "Moirai";
+  if (normalized.includes("timesfm")) return "TimesFM";
+  if (normalized === "run" || normalized === "inference") return "Inference";
+  if (normalized === "train") return "Train";
+  if (normalized === "pipeline") return "Pipeline";
+  return "";
+}
+function normalizeJobTypeLabel(type) {
+  const normalized = normalizeLabelToken(type);
+  if (!normalized) return "";
+  if (normalized === "run" || normalized === "inference") return "Inference";
+  if (normalized === "train") return "Train";
+  if (normalized === "pipeline") return "Pipeline";
+  return capitalizedLabel(normalized.replace(/_/g, " "));
+}
+function normalizeJobTypeClass(type) {
+  const normalized = normalizeLabelToken(type);
+  if (normalized === "run" || normalized === "inference") return "run";
+  if (normalized === "train") return "train";
+  if (normalized === "pipeline") return "run";
+  return normalized || "run";
+}
+function pipelineJobModeLabel(job = null) {
+  const meta = parseStoredJsonObject(job?.extra_args);
+  const conf = meta?.conf && typeof meta.conf === "object" ? meta.conf : meta || {};
+  const mode = normalizeLabelToken(conf?.mode || meta?.mode || job?.mode || "");
+  if (mode === "inference" || mode === "run") return "Inference";
+  if (mode === "train" || mode === "job" || mode === "pipeline" || mode === "") return "Train";
+  return capitalizedLabel(mode.replace(/_/g, " "));
+}
+function pipelineJobModelName(job = null) {
+  const meta = parseStoredJsonObject(job?.extra_args);
+  const conf = meta?.conf && typeof meta.conf === "object" ? meta.conf : meta || {};
+  const candidate = String(
+    conf?.model_name ||
+    conf?.modelName ||
+    meta?.model_name ||
+    meta?.modelName ||
+    job?.model_name ||
+    ""
+  ).trim();
+  if (!candidate) return "";
+  const normalized = normalizeLabelToken(candidate);
+  if (normalized === "launcher_pipeline" || normalized === "m5_pipeline_train" || normalized === "m5_inference") return "";
+  return candidate;
+}
+function pipelineJobFallbackModelLabel(job = null) {
+  const meta = parseStoredJsonObject(job?.extra_args);
+  const conf = meta?.conf && typeof meta.conf === "object" ? meta.conf : meta || {};
+  return friendlyModelTypeName(conf?.model_type || meta?.model_type || job?.model_type || "");
+}
+function isPipelineAliasName(value) {
+  const normalized = normalizeLabelToken(value);
+  return ["pipeline", "launcher_pipeline", "m5_pipeline_train", "m5_inference", "airflow_dag"].includes(normalized);
+}
+function findRegisteredModelForJob(job = null) {
+  if (!job) return null;
+  const clauses = [];
+  const params = [];
+  if (job.id !== undefined && job.id !== null) {
+    clauses.push("source_job_id = ?");
+    params.push(job.id);
+    clauses.push("job_id = ?");
+    params.push(job.id);
+  }
+  if (!clauses.length) return null;
+  return dbGet(
+    `SELECT * FROM models WHERE ${clauses.join(" OR ")} ORDER BY created_at DESC, id DESC LIMIT 1`,
+    params
+  );
+}
+function readSavedModelDisplayName(modelPath) {
+  if (!modelPath || !fs.existsSync(modelPath) || !fs.statSync(modelPath).isDirectory()) return "";
+  const metadata = readJsonObjectIfExists(path.join(modelPath, "metadata.json"));
+  if (metadata?.name) return String(metadata.name).trim();
+  const config = readJsonObjectIfExists(path.join(modelPath, "config.json"));
+  if (config?.name) return String(config.name).trim();
+  return "";
+}
+function resolveJobDisplayModelName(job = null) {
+  if (!job) return "";
+  const savedModelName = readSavedModelDisplayName(job.model_path);
+  if (savedModelName) return savedModelName;
+
+  const registeredModel = findRegisteredModelForJob(job);
+  if (registeredModel?.name) return String(registeredModel.name).trim();
+
+  const pipelineModelName = normalizeLabelToken(job.type) === "pipeline" ? pipelineJobModelName(job) : "";
+  if (pipelineModelName) return pipelineModelName;
+
+  if (normalizeLabelToken(job.type) === "pipeline") {
+    const pipelineTypeLabel = pipelineJobFallbackModelLabel(job);
+    if (pipelineTypeLabel) return pipelineTypeLabel;
+  }
+
+  const cfg = job.model_path ? loadModelConfig(job.model_path) : null;
+  const typeLabel = friendlyModelTypeName(cfg?.model_type || cfg?.name || job.model_type || "");
+  if (typeLabel) return typeLabel;
+
+  if (normalizeLabelToken(job.type) === "pipeline") {
+    return normalizeJobTypeLabel(job.type);
+  }
+
+  if (cfg?.name) {
+    const resolvedCfgName = String(cfg.name).trim();
+    if (resolvedCfgName) return resolvedCfgName;
+  }
+
+  return String(job.model_name || "").trim();
+}
+function resolveJobDisplayId(job = null) {
+  return job?.id ?? null;
+}
+function resolveJobDisplayType(job = null) {
+  if (!job) return "";
+  const type = String(job.type || "").trim().toLowerCase();
+  if (type === "pipeline") return pipelineJobModeLabel(job);
+  return normalizeJobTypeLabel(type);
+}
+function resolveAccuracyDisplayRow(row = {}) {
+  const job = row.job_id ? dbGet(`SELECT * FROM jobs WHERE id = ?`, [row.job_id]) : null;
+  const trainJob = row.train_job_id ? dbGet(`SELECT * FROM jobs WHERE id = ?`, [row.train_job_id]) : null;
+  const displayJob = job || trainJob || null;
+  const jobModelName = resolveJobDisplayModelName(job);
+  const trainJobModelName = resolveJobDisplayModelName(trainJob);
+  const rowModelName = String(row.display_model_name || row.model_name || "").trim();
+  const rowModelToken = normalizeLabelToken(rowModelName);
+  const rowTypeLabel = rowModelToken === "m5_inference"
+    ? "Inference"
+    : rowModelToken === "m5_pipeline_train"
+      ? "Train"
+      : rowModelToken === "pipeline"
+        ? "Train"
+        : "";
+  const displayModelName =
+    jobModelName ||
+    trainJobModelName ||
+    (displayJob?.type === "pipeline" ? pipelineJobModelName(displayJob) : "") ||
+    pipelineJobFallbackModelLabel(displayJob) ||
+    (isPipelineAliasName(rowModelName) ? rowTypeLabel : rowModelName);
+  return {
+    ...row,
+    display_model_name: displayModelName,
+    job_type: displayJob?.type === "pipeline"
+      ? pipelineJobModeLabel(displayJob)
+      : normalizeJobTypeLabel(displayJob?.type || job?.type || trainJob?.type || row.job_type || rowTypeLabel || ""),
+    job_display_id: resolveJobDisplayId(displayJob) ?? row.job_id ?? row.train_job_id ?? null,
+  };
+}
 function enrichJob(j) {
   const running = procs.has(j.id);
   j.status      = running ? "running" : j.status;
   j.duration_ms = running ? Date.now() - j.started_at : j.duration_ms;
+  j.display_model_name = resolveJobDisplayModelName(j);
+  j.display_type = resolveJobDisplayType(j);
   return j;
 }
 function parseProgress(text, jobId) {
@@ -1957,6 +2153,15 @@ function findForecastImage(jobId, modelPath, startedAt) {
         } catch (_) {}
       }
     }
+  }
+
+  const job = dbGet(`SELECT extra_args, model_path FROM jobs WHERE id = ?`, [jobId]);
+  const meta = parseStoredJsonObject(job?.extra_args);
+  const m5VersionDir = resolveSavedM5VersionDir(jobId, job, meta, resolveWritableModelsRoot());
+  if (m5VersionDir) {
+    const m5Forecast = path.join(m5VersionDir, "forecast.png");
+    console.log(`[forecast] checking M5 version forecast: ${m5Forecast} → ${fs.existsSync(m5Forecast)}`);
+    if (fs.existsSync(m5Forecast)) return m5Forecast;
   }
 
   console.warn(`[forecast] no PNG found for job ${jobId}`);
@@ -2598,8 +2803,10 @@ app.get("/api/jobs", async (req, res) => {
   const page  = Math.max(1, parseInt(req.query.page  || "1",   10) || 1);
   const limit = Math.min(200, Math.max(1, parseInt(req.query.limit || "200", 10) || 200));
   const offset = (page - 1) * limit;
-  const where  = q ? "WHERE model_name LIKE ? OR dataset LIKE ? OR type LIKE ? OR status LIKE ?" : "";
-  const params = q ? [like, like, like, like] : [];
+  const where  = q
+    ? "WHERE model_name LIKE ? OR dataset LIKE ? OR type LIKE ? OR status LIKE ? OR EXISTS (SELECT 1 FROM models m WHERE (m.source_job_id = jobs.id OR m.job_id = jobs.id OR m.path = jobs.model_path) AND m.name LIKE ?)"
+    : "";
+  const params = q ? [like, like, like, like, like] : [];
   const total  = (dbGet(`SELECT COUNT(*) AS cnt FROM jobs ${where}`, params) || {}).cnt || 0;
   const jobs   = dbAll(`SELECT * FROM jobs ${where} ORDER BY started_at DESC LIMIT ? OFFSET ?`, [...params, limit, offset]);
   const syncedJobs = await Promise.all(jobs.map(j => {
@@ -2744,13 +2951,13 @@ app.post("/api/schedule/run", async (req, res) => {
 
 app.get("/api/accuracy", (req, res) => res.json(dbAll(
   `SELECT * FROM accuracy ORDER BY recorded_at DESC LIMIT 200`
-)));
+).map(resolveAccuracyDisplayRow)));
 app.get("/api/accuracy/model/:modelName", (req, res) => res.json(dbAll(
   `SELECT * FROM accuracy WHERE model_name = ? ORDER BY recorded_at DESC LIMIT 100`, [req.params.modelName]
-)));
+).map(resolveAccuracyDisplayRow)));
 app.get("/api/accuracy/all", (req, res) => res.json(dbAll(
   `SELECT * FROM accuracy ORDER BY recorded_at DESC LIMIT 200`
-)));
+).map(resolveAccuracyDisplayRow)));
 app.post("/api/accuracy", (req, res) => {
   const { model_name, dataset_name, smape, wape, rmse, job_id, train_job_id } = req.body;
   if (!model_name || !dataset_name) return res.status(400).json({ error: "model_name and dataset_name required" });
@@ -3003,7 +3210,7 @@ app.post("/api/m5/trigger", async (req, res) => {
     if (req.body.version && !conf.version) conf.version = req.body.version;
     if (req.body.maxTrainRows && !conf.max_train_rows) conf.max_train_rows = String(req.body.maxTrainRows);
     
-    const displayModelName = req.body.modelName || dagId;
+    const displayModelName = req.body.modelName || conf.model_name || conf.modelName || dagId;
     
     const data = await triggerAirflowDag(dagId, conf);
     const jobId = dbInsert(

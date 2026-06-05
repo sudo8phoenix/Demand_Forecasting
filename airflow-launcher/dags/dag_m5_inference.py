@@ -97,16 +97,18 @@ def _run_m5(command: str, **ctx) -> None:
 
                 candidates = []
                 for job in jobs_list:
-                    if job.get("type") != "pipeline" or job.get("model_name") != "m5_inference":
+                    if job.get("type") != "pipeline":
                         continue
                     extra = str(job.get("extra_args") or "")
+                    if "m5_inference" not in extra:
+                        continue
                     if run_id in extra or ctx["dag_run"].run_id in extra or "m5_inference" in extra:
                         candidates.append(job)
 
                 if not candidates:
                     candidates = [
                         job for job in jobs_list
-                        if job.get("type") == "pipeline" and job.get("model_name") == "m5_inference"
+                        if job.get("type") == "pipeline" and "m5_inference" in str(job.get("extra_args") or "")
                     ]
 
                 if not candidates:

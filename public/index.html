@@ -941,10 +941,10 @@
           <table class="ph-hist-table">
             <thead><tr>
               <th>#</th><th>Model</th><th>Dataset</th><th>Recorded at</th>
-              <th>WAPE %</th><th>SMAPE</th><th>RMSE</th><th>Train job</th><th>Run job</th><th></th>
+              <th>WAPE %</th><th>SMAPE</th><th>RMSE</th><th>Job</th><th></th>
             </tr></thead>
             <tbody id="ph-hist-tbody">
-              <tr><td colspan="10"><div class="ph-empty">Loading…</div></td></tr>
+              <tr><td colspan="9"><div class="ph-empty">Loading…</div></td></tr>
             </tbody>
           </table>
         </div>
@@ -1332,8 +1332,8 @@ async function loadJobs(){
     updateJobsPager(total,page,pageSize,jobs.length);
     document.getElementById("running-pill").innerHTML=running>0?`<span class="running-pill"><span class="running-pip"></span>${running} running</span>`:"";
     tbody.innerHTML=jobs.map(j=>`<tr onclick="showView('job',${j.id})">
-      <td>${j.id}</td><td class="model-cell">${esc(j.model_name)}</td><td>${esc(j.dataset||"—")}</td>
-      <td><span class="type-badge ${j.type}">${j.type}</span></td>
+      <td>${j.id}</td><td class="model-cell">${esc(j.display_model_name||j.model_name)}</td><td>${esc(j.dataset||"—")}</td>
+      <td><span class="type-badge ${phJobTypeClass(j.display_type||j.type)}">${esc(j.display_type||j.type||"—")}</span></td>
       <td><span class="status-badge ${j.status}">${j.status}</span></td>
       <td>${fmtMs(j.duration_ms)}</td><td>${fmtDate(j.started_at)}</td>
       <td><span class="fail-reason">${j.fail_reason?esc(j.fail_reason):"—"}</span></td>
@@ -1947,6 +1947,31 @@ function showView(which,jobId=null){
 }
 
 function setReadonly(on){ modelSel.setDisabled(on); datasetSel.setDisabled(on); document.getElementById("extra-args")[on?"setAttribute":"removeAttribute"]("readonly","") }
+function resetSaveModelPanel(defaultName = ""){
+  const panel = document.getElementById("save-model-panel");
+  const input = document.getElementById("save-model-name-input");
+  const btn = document.getElementById("btn-save-model");
+  const errorEl = document.getElementById("save-model-error");
+  const successEl = document.getElementById("save-model-success");
+  if (panel) panel.style.display = "none";
+  if (input) {
+    input.disabled = false;
+    input.value = defaultName || "";
+  }
+  if (btn) {
+    btn.style.display = "";
+    btn.disabled = false;
+    btn.textContent = "💾 Save as Trained Model";
+  }
+  if (errorEl) {
+    errorEl.style.display = "none";
+    errorEl.textContent = "";
+  }
+  if (successEl) {
+    successEl.style.display = "none";
+    successEl.textContent = "";
+  }
+}
 function resetNewJob(){
   stopPoller(); viewingJobId=null; modelValid=false; modelPreflightOk=true; selectedModelId=null; selectedDatasetId=null;
   document.getElementById('job-view-title').textContent='New Job';
@@ -1964,6 +1989,7 @@ function resetNewJob(){
   document.getElementById('progress-wrap').classList.remove('visible');
   document.getElementById('metric-fail-wrap').style.display='none';
   logBox.innerHTML='<p class="sys">&gt; awaiting job…</p>';
+  resetSaveModelPanel();
   clearForecast(); logOffset=0; setReadonly(false); syncButtons();
   populateModelDropdown();
 }
@@ -1974,8 +2000,9 @@ async function loadJobDetail(jobId){
       fetch(`${BACKEND}/api/jobs/${jobId}/log`).then(r=>r.json()),
       fetch(`${BACKEND}/api/models`).then(r=>r.json()).catch(()=>[]),
     ]);
-    const matchingModel=(Array.isArray(models)?models:[]).find(m=>m.path===job.model_path||m.name===job.model_name);
-    const displayModelName=matchingModel?.name||job.model_name||"—";
+    const matchingModel=(Array.isArray(models)?models:[]).find(m=>m.path===job.model_path||m.name===job.display_model_name||m.name===job.model_name);
+    const displayModelName=job.display_model_name||matchingModel?.name||job.model_name||"—";
+    resetSaveModelPanel(job.status==="done" ? displayModelName : "");
     modelSel.setItems([],displayModelName); modelSel.setLabelText(displayModelName);
     datasetSel.setItems([],job.dataset||"—"); datasetSel.setLabelText(job.dataset||"—");
     document.getElementById('extra-args').value=job.extra_args||'';
@@ -2045,6 +2072,7 @@ document.getElementById("btn-train").addEventListener("click",async()=>{
     document.getElementById('job-view-id').textContent=`#${data.jobId}`;
     document.getElementById('metrics-strip').classList.remove('show');
     document.getElementById('progress-wrap').classList.remove('visible');
+    resetSaveModelPanel();
     clearForecast(); logBox.innerHTML='<p class="sys">&gt; starting…</p>'; startPoller(data.jobId);
   }catch(e){toast("error","Error",e.message)}
 });
@@ -2059,6 +2087,7 @@ document.getElementById("btn-run").addEventListener("click",async()=>{
     document.getElementById('job-view-id').textContent=`#${data.jobId}`;
     document.getElementById('metrics-strip').classList.remove('show');
     document.getElementById('progress-wrap').classList.remove('visible');
+    resetSaveModelPanel();
     clearForecast(); logBox.innerHTML='<p class="sys">&gt; starting…</p>'; startPoller(data.jobId);
   }catch(e){toast("error","Error",e.message)}
 });
@@ -2070,6 +2099,7 @@ document.getElementById("btn-cancel").addEventListener("click",async()=>{
 document.getElementById("btn-pipeline").addEventListener("click",async()=>{
   if(!selectedDatasetId){toast("error","Select a dataset","");return}
   const selectedDataset=datasetsCache.find(d=>String(d.id)===String(selectedDatasetId));
+  const selectedModel=modelsCache.find(m=>String(m.id)===String(selectedModelId));
   const btn=document.getElementById("btn-pipeline");
   btn.disabled=true; btn.textContent="⬡ Starting…";
   try{
@@ -2084,7 +2114,8 @@ document.getElementById("btn-pipeline").addEventListener("click",async()=>{
       ? {
           datasetId:selectedDatasetId,
           runId:`m5_${Date.now()}`,
-          version: sourceVal === "trained" ? (modelsCache.find(m => m.id === selectedModelId)?.version_tag) : undefined,
+          modelName: selectedModel?.name,
+          version: selectedModel?.version_tag,
           conf: {
             learning_rate: document.getElementById("m5-lr")?.value,
             n_estimators: document.getElementById("m5-nest")?.value,
@@ -2468,8 +2499,27 @@ function phFmtDate(ts){ if(!ts)return'—'; const d=new Date(ts); return d.toLoc
 function phWapeClass(wapePct){ if(wapePct==null)return'mid'; return wapePct<=10?'hi':wapePct<=20?'mid':'lo' }
 function phSmapeColor(v){ if(v==null)return'var(--text-muted)'; return v<10?'var(--success)':v<20?'var(--warn)':'var(--error)' }
 
+function phJobTypeLabel(type){
+  const normalized=String(type||'').trim().toLowerCase();
+  if(!normalized) return 'Job';
+  if(normalized==='run'||normalized==='inference') return 'Inference';
+  if(normalized==='job') return 'Train';
+  if(normalized==='train') return 'Train';
+  if(normalized==='pipeline') return 'Pipeline';
+  return normalized.charAt(0).toUpperCase()+normalized.slice(1);
+}
+
+function phJobTypeClass(type){
+  const normalized=String(type||'').trim().toLowerCase();
+  if(normalized==='run'||normalized==='inference') return 'run';
+  if(normalized==='job') return 'train';
+  if(normalized==='train') return 'train';
+  if(normalized==='pipeline') return 'run';
+  return normalized || 'run';
+}
+
 function populateArFilters(rows){ 
-  const models=[...new Set(rows.map(r=>r.model_name).filter(Boolean))].sort();
+  const models=[...new Set(rows.map(r=>r.display_model_name||r.model_name).filter(Boolean))].sort();
   const datasets=[...new Set(rows.map(r=>r.dataset_name).filter(Boolean))].sort();
   const mSel=document.getElementById('ar-filter-model');
   const dSel=document.getElementById('ar-filter-dataset');
@@ -2512,31 +2562,33 @@ function renderPhTable(rows){
   const tbody=document.getElementById('ph-hist-tbody');
   document.getElementById('ph-hist-count').textContent=rows.length?`${rows.length} entr${rows.length===1?'y':'ies'}`:'—';
   if(!rows.length){
-    tbody.innerHTML=`<tr><td colspan="10"><div class="ph-empty">No metric records yet.</div></td></tr>`;
+    tbody.innerHTML=`<tr><td colspan="9"><div class="ph-empty">No metric records yet.</div></td></tr>`;
     return;
   }
   tbody.innerHTML=rows.map(r=>{
+    const modelName = r.display_model_name || r.model_name || '—';
     // Prefer explicit wape column; fall back to back-computing from old accuracypercentage rows
     const wapeFrac = r.wape != null ? r.wape :
       (r.accuracypercentage != null ? (100 - r.accuracypercentage) / 100 : null);
     const wapePct = wapeFrac != null ? wapeFrac * 100 : null;
     const cls = phWapeClass(wapePct);
-    const trainPill=r.train_job_id?`<span class="job-pill train" onclick="event.stopPropagation();showView('job',${r.train_job_id})">#${r.train_job_id} train</span>`:'<span style="color:var(--text-dim);font-size:10px">—</span>';
-    const runPill=r.job_id?`<span class="job-pill run" onclick="event.stopPropagation();showView('job',${r.job_id})">#${r.job_id} run</span>`:'<span style="color:var(--text-dim);font-size:10px">—</span>';
-    const modelObj=modelsCache.find(m=>m.name===r.model_name);
+    const jobLabel=phJobTypeLabel(r.job_type);
+    const jobClass=phJobTypeClass(r.job_type);
+    const jobId=r.job_display_id||r.job_id;
+    const jobPill=jobId?`<span class="job-pill ${jobClass}" onclick="event.stopPropagation();showView('job',${r.job_id})">${jobLabel} #${jobId}</span>`:'<span style="color:var(--text-dim);font-size:10px">—</span>';
+    const modelObj=modelsCache.find(m=>m.name===modelName||m.name===r.model_name);
     const pubBtn=modelObj
-      ?`<button class="btn-pub-row" onclick="openRowPublishModal(${modelObj.id},'${escAttr(r.model_name)}',${r.job_id||'null'},${wapePct!=null?wapePct.toFixed(2):'null'})">↑ Publish</button>`
+      ?`<button class="btn-pub-row" onclick="openRowPublishModal(${modelObj.id},'${escAttr(modelName)}',${r.job_id||'null'},${wapePct!=null?wapePct.toFixed(2):'null'})">↑ Publish</button>`
       :`<span style="font-family:'DM Mono',monospace;font-size:10px;color:var(--text-dim)">—</span>`;
     return `<tr>
       <td style="color:var(--text-dim)">${r.id}</td>
-      <td style="color:var(--text)">${esc(r.model_name||'—')}</td>
+      <td style="color:var(--text)">${esc(modelName)}</td>
       <td>${esc(r.dataset_name||'—')}</td>
       <td>${phFmtDate(r.recorded_at)}</td>
       <td><div class="acc-bar-cell"><div class="acc-track"><div class="acc-fill ${cls}" style="width:${wapePct!=null?Math.min(100,wapePct).toFixed(0):0}%"></div></div><span class="acc-num">${wapePct!=null?wapePct.toFixed(1)+'%':'—'}</span></div></td>
       <td style="color:${phSmapeColor(r.smape)}">${r.smape!=null?r.smape.toFixed(2):'—'}</td>
       <td>${r.rmse!=null?r.rmse.toFixed(2):'—'}</td>
-      <td>${trainPill}</td>
-      <td>${runPill}</td>
+      <td>${jobPill}</td>
       <td>${pubBtn}</td>
     </tr>`;
   }).join('');
@@ -2546,7 +2598,7 @@ function applyArFilters(){
   const mFilter=document.getElementById('ar-filter-model').value;
   const dFilter=document.getElementById('ar-filter-dataset').value;
   const filtered=allAccuracyRows.filter(r=>
-    (!mFilter||r.model_name===mFilter)&&
+    (!mFilter||(r.display_model_name||r.model_name)===mFilter)&&
     (!dFilter||r.dataset_name===dFilter)
   );
   renderPhStats(filtered);
@@ -2648,8 +2700,8 @@ function renderPhChart(rows) {
 }
 async function loadPipelineHistory(){
   try{
-    // Also ensure modelsCache is populated for the publish button
-    if(!modelsCache.length) modelsCache=await fetch(`${BACKEND}/api/models`).then(r=>r.json());
+    // Refresh modelsCache so saved names created from the current job are visible immediately.
+    modelsCache=await fetch(`${BACKEND}/api/models`).then(r=>r.json());
     const rows=await fetch(`${BACKEND}/api/accuracy/all`).then(r=>r.json());
     allAccuracyRows=rows;
     const mSel=document.getElementById('ar-filter-model');
@@ -2659,7 +2711,7 @@ async function loadPipelineHistory(){
     populateArFilters(rows);
     applyArFilters();
   }catch(e){
-    document.getElementById('ph-hist-tbody').innerHTML=`<tr><td colspan="10"><div class="ph-empty">Could not load accuracy data.</div></td></tr>`;
+    document.getElementById('ph-hist-tbody').innerHTML=`<tr><td colspan="9"><div class="ph-empty">Could not load accuracy data.</div></td></tr>`;
   }
 }
 
