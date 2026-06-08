@@ -695,13 +695,6 @@ function safeM5RunName(value) {
   return safe || "m5";
 }
 
-function resolveM5RunArtifactDir(jobId, job, meta) {
-  const conf = meta?.conf && typeof meta.conf === "object" ? meta.conf : {};
-  const runId = String(conf.run_id || meta?.run_id || meta?.dag_run_id || meta?.dagRunId || jobId || "").trim();
-  const workDir = String(conf.work_dir || meta?.work_dir || process.env.M5_WORK_DIR || "/app/m5_runs").trim() || "/app/m5_runs";
-  return path.join(path.resolve(workDir), safeM5RunName(runId), "artifact");
-}
-
 // validate, schedules, system, dataset-preview, model-readme, and M5 routes moved to server/routes/*
 
 // routes moved to server/routes/*
