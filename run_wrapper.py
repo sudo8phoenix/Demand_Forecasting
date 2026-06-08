@@ -171,14 +171,12 @@ def main() -> None:
     # 1. --model-bundle-path (explicit, from server.js or Airflow)
     # 2. --model (base .pkl fallback)
     bundle = None
-    resolution_method = "none"
 
     # Priority 1: explicit bundle path from orchestrator
     if args.model_bundle_path:
         explicit = Path(args.model_bundle_path)
         if explicit.suffix == ".joblib" and explicit.exists():
             bundle = explicit
-            resolution_method = "explicit_joblib"
             print(f"[run] Model resolved from explicit bundle path: {bundle}")
         else:
             print(f"[run] WARNING: explicit --model-bundle-path not found or unsupported: {explicit}", file=sys.stderr)

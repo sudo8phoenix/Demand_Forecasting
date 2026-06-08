@@ -989,7 +989,7 @@ def run_selected_model_inference(args: argparse.Namespace) -> tuple[Path, Path, 
 
 
 def infer(args: argparse.Namespace) -> None:
-    artifact_dir, model_path, model_meta, bundle, model, feature_list, history_df, valid_df, pred_arr, metrics = run_selected_model_inference(args)
+    artifact_dir, model_path, _model_meta, bundle, model, feature_list, history_df, valid_df, pred_arr, metrics = run_selected_model_inference(args)
     run_dir_path = run_dir(args)
     run_dir_path.mkdir(parents=True, exist_ok=True)
 
