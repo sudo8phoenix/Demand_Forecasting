@@ -62,16 +62,15 @@ def main():
     prediction_length = args.prediction_length or dataset.metadata.prediction_length
     print(f"[run] Prediction length: {prediction_length}")
 
-    # ── load model (finetuned takes priority over base) ───────────────────────
-    finetuned_path = script_dir / "experiments" / "finetuned" / args.dataset
-    base_model_path =    str(args.model or script_dir)
-
+    # ── load model from the explicit path the launcher selected ──────────────
+    model_root = Path(args.model or script_dir)
+    finetuned_path = model_root / "experiments" / "finetuned" / args.dataset
     if finetuned_path.exists() and any(finetuned_path.iterdir()):
         model_path = str(finetuned_path)
-        print(f"[run] Finetuned weights found for '{args.dataset}', loading from: {model_path}")
+        print(f"[run] Loading finetuned model from: {model_path}")
     else:
-        model_path = base_model_path
-        print(f"[run] No finetuned weights found, loading base model from: {model_path}")
+        model_path = str(model_root)
+        print(f"[run] Loading base model from: {model_path}")
 
     try:
         from chronos import Chronos2Pipeline

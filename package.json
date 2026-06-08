@@ -4,7 +4,8 @@
   "description": "Local UI for training and running AI models",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "check:deadcode": "node tools/dead-code-check.js"
   },
   "dependencies": {
     "@testsprite/testsprite-mcp": "^0.0.37",

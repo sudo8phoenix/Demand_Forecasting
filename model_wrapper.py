@@ -606,20 +606,6 @@ def build_pipeline(categorical_cols: list[str], numeric_cols: list[str], model) 
     return Pipeline([("preprocessor", preprocessor), ("model", model)])
 
 
-def metric_rows(actual: pd.Series, prediction: np.ndarray) -> dict[str, float]:
-    actual_arr = actual.to_numpy(dtype=float)
-    pred_arr = np.asarray(prediction, dtype=float)
-    error = actual_arr - pred_arr
-    return {
-        "rows": int(len(actual_arr)),
-        "mae": round(float(mean_absolute_error(actual_arr, pred_arr)), 6),
-        "rmse": round(float(np.sqrt(mean_squared_error(actual_arr, pred_arr))), 6),
-        "wape": round(float(np.abs(error).sum() / max(np.abs(actual_arr).sum(), 1e-9)), 6),
-        "bias": round(float(error.sum() / max(actual_arr.sum(), 1e-9)), 6),
-        "r2": round(float(r2_score(actual_arr, pred_arr)), 6),
-    }
-
-
 def prediction_metric_rows(actual: pd.Series, prediction: np.ndarray) -> dict[str, float | int]:
     """Compute regression evaluation metrics.
 

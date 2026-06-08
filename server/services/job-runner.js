@@ -1,0 +1,335 @@
+const fs = require("fs");
+const path = require("path");
+const { spawn } = require("child_process");
+
+function createJobRunnerService(deps) {
+  const {
+    BUCKETS,
+    dbGet,
+    dbInsert,
+    dbRun,
+    JOB_RUN_TIMEOUT,
+    JOB_TRAIN_TIMEOUT,
+    fmtMs,
+    jobOutputDir,
+    minioGetString,
+    minioPutBuffer,
+    minioUpload,
+    parseMetrics,
+    parseProgress,
+    progress,
+    procs,
+    recordAccuracy,
+    repairMetricModelName,
+    resolveActualModelName,
+    resolveActualModelNameFromLog,
+    safeDatasetDirName,
+    logPath,
+    writeLog,
+    writeLogMinio,
+  } = deps;
+
+  let syncModelFromMinio = async () => {};
+  let syncFinetunedModelFromMinio = async () => false;
+
+  function setSyncHandlers(handlers = {}) {
+    if (typeof handlers.syncModelFromMinio === "function") syncModelFromMinio = handlers.syncModelFromMinio;
+    if (typeof handlers.syncFinetunedModelFromMinio === "function") syncFinetunedModelFromMinio = handlers.syncFinetunedModelFromMinio;
+  }
+
+  async function promoteTrainedModel(jobId, datasetName, modelPath, cwd, logText, startedAt, launcherModelName) {
+    if (!datasetName) {
+      console.log(`[promote] no dataset name for job ${jobId}; skipping promotion.`);
+      return;
+    }
+
+    const safeDataset = safeDatasetDirName(datasetName);
+    const activeMetaCandidates = [
+      path.join(jobOutputDir(jobId), "active_model.json"),
+      path.join(cwd, "experiments", "finetuned", safeDataset, "active_model.json"),
+      path.join(path.dirname(modelPath || cwd), "experiments", "finetuned", safeDataset, "active_model.json"),
+    ];
+    const activeMetaPath = activeMetaCandidates.find((fp) => fs.existsSync(fp));
+    if (!activeMetaPath) {
+      console.warn(`[promote] active_model.json not found after job ${jobId}; skipping promotion.`);
+      return;
+    }
+
+    let meta;
+    try {
+      meta = JSON.parse(fs.readFileSync(activeMetaPath, "utf8"));
+    } catch (e) {
+      console.error(`[promote] could not read active_model.json after job ${jobId}: ${e.message}`);
+      return;
+    }
+
+    const bundlePath = meta.active_bundle_path || "";
+    if (!bundlePath || !fs.existsSync(bundlePath)) {
+      console.error(`[promote] active_model.json points to missing bundle: ${bundlePath}; skipping promotion.`);
+      return;
+    }
+
+    const bundleStat = fs.statSync(bundlePath);
+    const bundleMtimeMs = Math.floor(bundleStat.mtimeMs);
+    if (bundleMtimeMs < startedAt - 5000) {
+      console.error(
+        `[promote] bundle mtime ${bundleMtimeMs} is older than job start ${startedAt}; ` +
+        `artifact was not freshly written by job ${jobId}. Skipping promotion.`
+      );
+      return;
+    }
+
+    const loggedPath = parseActiveModelPath(logText);
+    if (loggedPath && path.resolve(loggedPath) !== path.resolve(bundlePath)) {
+      console.warn(
+        `[promote] [ACTIVE_MODEL] log tag (${loggedPath}) differs from active_model.json ` +
+        `(${bundlePath}). Using active_model.json.`
+      );
+    }
+
+    const modelName = launcherModelName || safeDatasetDirName(datasetName);
+
+    dbRun(
+      `INSERT OR REPLACE INTO active_models
+         (model_name, dataset_name, bundle_path, train_job_id, hash_sha256, artifact_mtime_ms, promoted_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [
+        modelName,
+        datasetName,
+        bundlePath,
+        jobId,
+        meta.artifact_hash_sha256 || null,
+        bundleMtimeMs,
+        Date.now(),
+      ]
+    );
+
+    console.log(
+      `[promote] job ${jobId} → active model promoted for model="${modelName}" ` +
+      `dataset="${datasetName}" bundle=${bundlePath} sha256=${(meta.artifact_hash_sha256 || "").slice(0, 12)}...`
+    );
+  }
+
+  async function startJob(type, scriptPath, args, cwd, meta) {
+    const { modelName, modelPath } = meta;
+    const requestedArgs = [...args];
+    const startedAt = Date.now();
+    const jobId = dbInsert(
+      `INSERT INTO jobs (type, model_name, model_path, dataset, extra_args, status, started_at) VALUES (?,?,?,?,?,'running',?)`,
+      [type, modelName, modelPath, meta.dataset || "", meta.extraArgs || "", startedAt]
+    );
+    const lp = logPath(jobId), outDir = jobOutputDir(jobId);
+    dbRun(`UPDATE jobs SET log_file = ? WHERE id = ?`, [lp, jobId]);
+    try { fs.mkdirSync(outDir, { recursive: true }); } catch (_) {}
+    progress.set(jobId, { percent: 0, detail: "", totalEpochs: 50 });
+
+    try { await syncModelFromMinio(modelName, modelPath); }
+    catch (e) { console.warn(`[minio] base weight sync skipped: ${e.message}`); }
+
+    if (type === "run" && meta.dataset) {
+      try {
+        const synced = await syncFinetunedModelFromMinio(modelName, modelPath, meta.dataset);
+        if (synced) {
+          console.log(`[minio] finetuned weights synced for model="${modelName}" dataset="${meta.dataset}"`);
+        }
+      } catch (e) {
+        console.warn(`[minio] finetuned sync skipped: ${e.message}`);
+      }
+    }
+
+    const header = [
+      `[launcher] job #${jobId} — ${type} — ${new Date().toISOString()}`,
+      `[launcher] $ python ${path.basename(scriptPath)} ${args.join(" ")}`,
+      "",
+    ].join("\n");
+    fs.writeFileSync(lp, header);
+    writeLogMinio(jobId, header);
+
+    const python = process.platform === "win32" ? "python" : "python3";
+    const child = spawn(python, ["-u", scriptPath, ...args], {
+      cwd,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: {
+        ...process.env,
+        PYTHONUNBUFFERED: "1",
+        PYTHONIOENCODING: "utf-8",
+        JOB_OUTPUT_DIR: outDir,
+        JOB_ID: String(jobId),
+      },
+    });
+    procs.set(jobId, child);
+    console.log(`[job ${jobId}] started PID ${child.pid}`);
+
+    const timeoutMs = type === "train" ? JOB_TRAIN_TIMEOUT : JOB_RUN_TIMEOUT;
+    const jobTimer = setTimeout(() => {
+      if (procs.has(jobId)) {
+        console.warn(`[job ${jobId}] timed out after ${timeoutMs}ms, killing...`);
+        try { child.kill("SIGTERM"); } catch (_) {}
+        setTimeout(() => { try { child.kill("SIGKILL"); } catch (_) {} }, 5000);
+        dbRun(`UPDATE jobs SET status='failed', fail_reason='Job timed out', ended_at=? WHERE id=? AND status='running'`, [Date.now(), jobId]);
+        procs.delete(jobId);
+      }
+    }, timeoutMs);
+
+    child.stdout.on("data", (d) => { const t = d.toString(); writeLog(lp, t); writeLogMinio(jobId, t); parseProgress(t, jobId); });
+    child.stderr.on("data", (d) => { const t = d.toString(); writeLog(lp, t); writeLogMinio(jobId, t); });
+
+    const cleanup = async () => {
+      setTimeout(() => { deps.logBuffers.delete(jobId); }, 30000);
+    };
+
+    child.on("close", async (code) => {
+      clearTimeout(jobTimer);
+      console.log(`[debug] close fired job=${jobId} type=${type} fromPipeline=${meta.fromPipeline}`);
+      const endedAt = Date.now(), duration_ms = endedAt - startedAt;
+      const resolvedModelName = resolveActualModelName(type, requestedArgs, meta, cwd);
+      const row = dbGet(`SELECT status FROM jobs WHERE id = ?`, [jobId]);
+      procs.delete(jobId);
+      progress.delete(jobId);
+
+      if (row?.status === "cancelled") {
+        dbRun(`UPDATE jobs SET ended_at=?, duration_ms=? WHERE id=?`, [endedAt, duration_ms, jobId]);
+        writeLog(lp, `\n[CANCELLED] Duration: ${fmtMs(duration_ms)}\n`);
+        writeLogMinio(jobId, `\n[CANCELLED] Duration: ${fmtMs(duration_ms)}\n`);
+      } else if (code === 0) {
+        writeLog(lp, `\n[DONE] Duration: ${fmtMs(duration_ms)}\n`);
+        writeLogMinio(jobId, `\n[DONE] Duration: ${fmtMs(duration_ms)}\n`);
+        const logText = fs.existsSync(lp) ? fs.readFileSync(lp, "utf8") : "";
+        const finalModelName = resolveActualModelNameFromLog(type, logText, resolvedModelName, cwd);
+        const displayModelName = repairMetricModelName(finalModelName, jobId, meta.modelPath);
+        dbRun(`UPDATE jobs SET status="done", model_name=?, exit_code=0, ended_at=?, duration_ms=? WHERE id=?`, [displayModelName, endedAt, duration_ms, jobId]);
+
+        if (type === "train") {
+          try {
+            await promoteTrainedModel(jobId, meta.dataset, meta.modelPath, cwd, logText, startedAt, meta.modelName);
+          } catch (e) {
+            console.error(`[promote] job ${jobId} promotion failed:`, e.message);
+          }
+        }
+
+        if (!meta.fromPipeline && !deps.recordedJobs.has(jobId)) {
+          deps.recordedJobs.add(jobId);
+          const { smape, wape, rmse } = parseMetrics(logText);
+          console.log(`[debug] parsed metrics — smape=${smape} wape=${wape} rmse=${rmse}`);
+          if (smape !== null || wape !== null || rmse !== null) {
+            try { recordAccuracy(displayModelName, meta.dataset, smape, wape, rmse, jobId, null); }
+            catch (e) { console.error(`[accuracy] recordAccuracy failed:`, e.message); }
+          }
+        }
+
+        const jobRow = dbGet(`SELECT model_path FROM jobs WHERE id = ?`, [jobId]);
+        const forecastFile = findForecastImage(jobId, jobRow?.model_path, startedAt, type);
+        if (forecastFile) {
+          try {
+            await minioUpload(BUCKETS.outputs, `job_${jobId}/forecast.png`, forecastFile);
+            console.log(`[minio] forecast uploaded for job ${jobId}`);
+          } catch (e) {
+            console.error(`[minio] forecast upload failed for job ${jobId}:`, e.message);
+          }
+        }
+      } else if (code !== null) {
+        const reason = `Exited with code ${code}`;
+        const displayModelName = repairMetricModelName(resolvedModelName, jobId, meta.modelPath);
+        dbRun(`UPDATE jobs SET status='failed', model_name=?, exit_code=?, fail_reason=?, ended_at=?, duration_ms=? WHERE id=?`, [displayModelName, code, reason, endedAt, duration_ms, jobId]);
+        writeLog(lp, `\n[ERROR] ${reason}. Duration: ${fmtMs(duration_ms)}\n`);
+        writeLogMinio(jobId, `\n[ERROR] ${reason}. Duration: ${fmtMs(duration_ms)}\n`);
+      } else {
+        const displayModelName = repairMetricModelName(resolvedModelName, jobId, meta.modelPath);
+        dbRun(`UPDATE jobs SET status='cancelled', model_name=?, ended_at=?, duration_ms=? WHERE id=?`, [displayModelName, endedAt, duration_ms, jobId]);
+        writeLog(lp, `\n[CANCELLED] Duration: ${fmtMs(duration_ms)}\n`);
+        writeLogMinio(jobId, `\n[CANCELLED] Duration: ${fmtMs(duration_ms)}\n`);
+      }
+
+      const finalBuf = deps.logBuffers.get(jobId);
+      if (finalBuf) {
+        deps.logBuffers.delete(jobId);
+        try {
+          const objectName = `job_${jobId}.log`;
+          let existing = "";
+          try { existing = await minioGetString(BUCKETS.logs, objectName); } catch (_) {}
+          await minioPutBuffer(BUCKETS.logs, objectName, existing + finalBuf);
+          console.log(`[minio] final log flushed for job ${jobId}`);
+        } catch (e) {
+          console.error(`[minio] final log flush failed for job ${jobId}:`, e.message);
+        }
+      }
+      await cleanup();
+    });
+
+    child.on("error", (err) => {
+      procs.delete(jobId); progress.delete(jobId);
+      const endedAt = Date.now();
+      dbRun(`UPDATE jobs SET status='failed', fail_reason=?, ended_at=?, duration_ms=? WHERE id=?`, [err.message, endedAt, endedAt - startedAt, jobId]);
+      writeLog(lp, `\n[ERROR] ${err.message}\n`);
+      writeLogMinio(jobId, `\n[ERROR] ${err.message}\n`);
+      cleanup();
+    });
+
+    return jobId;
+  }
+
+  function findForecastImage(jobId, modelPath, startedAt, type = "") {
+    const outDir = jobOutputDir(jobId);
+    console.log(`[forecast] outDir: ${outDir}, exists: ${fs.existsSync(outDir)}`);
+    const preferredNames = type === "train"
+      ? ["forecast.png", "forecast_inference.png"]
+      : ["forecast_inference.png", "forecast.png"];
+
+    if (fs.existsSync(outDir)) {
+      const files = fs.readdirSync(outDir);
+      console.log(`[forecast] files in outDir:`, files);
+      for (const name of preferredNames) {
+        const explicit = path.join(outDir, name);
+        if (fs.existsSync(explicit)) return explicit;
+      }
+      const pngs = files.filter((f) => f.toLowerCase().endsWith(".png"));
+      if (pngs.length) return path.join(outDir, pngs[0]);
+    }
+
+    if (modelPath) {
+      const candidates = type === "train"
+        ? [
+            path.join(modelPath, "forecast.png"),
+            path.join(modelPath, "forecast_inference.png"),
+            path.join(modelPath, "outputs", "forecast.png"),
+            path.join(modelPath, "outputs", "forecast_inference.png"),
+            path.join(modelPath, `forecast_${jobId}.png`),
+          ]
+        : [
+            path.join(modelPath, "forecast_inference.png"),
+            path.join(modelPath, "forecast.png"),
+            path.join(modelPath, "outputs", "forecast_inference.png"),
+            path.join(modelPath, "outputs", "forecast.png"),
+            path.join(modelPath, `forecast_${jobId}.png`),
+          ];
+      console.log(`[forecast] checking modelPath candidates:`, candidates.map((c) => `${c} → ${fs.existsSync(c)}`));
+      for (const candidate of candidates) {
+        if (fs.existsSync(candidate)) {
+          try {
+            const st = fs.statSync(candidate);
+            if (!startedAt || st.mtimeMs >= startedAt - 60000) return candidate;
+          } catch (_) {}
+        }
+      }
+    }
+
+    console.warn(`[forecast] no PNG found for job ${jobId}`);
+    return null;
+  }
+
+  function parseActiveModelPath(logText) {
+    if (!logText) return "";
+    const m = logText.match(/^\[ACTIVE_MODEL\]\s+(.+)$/m);
+    return m ? m[1].trim() : "";
+  }
+
+  return {
+    findForecastImage,
+    parseActiveModelPath,
+    promoteTrainedModel,
+    setSyncHandlers,
+    startJob,
+  };
+}
+
+module.exports = { createJobRunnerService };

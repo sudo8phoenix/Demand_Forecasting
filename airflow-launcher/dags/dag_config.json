@@ -1,8 +1,4 @@
 {
-  "eia_ingest": {
-    "schedule": "30 8 * * *",
-    "description": "Fetches hourly EIA electricity demand data for 10 US grid regions into Postgres"
-  },
   "launcher_pipeline": {
     "schedule": "35 8 * * *",
     "description": "Builds dataset, trains Chronos-2, runs inference, records accuracy metrics"

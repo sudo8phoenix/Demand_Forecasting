@@ -86,29 +86,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max_depth", "--max-depth", dest="max_depth", type=int, default=None)
     parser.add_argument("--learning_rate", "--learning-rate", dest="learning_rate", type=float, default=0.05)
     parser.add_argument("--random_state", "--random-state", dest="random_state", type=int, default=42)
-    parser.add_argument("--continue_training", "--continue-training", dest="continue_training", action="store_true", help="Continue training from the active finetuned bundle if it exists.")
+    parser.add_argument("--continue_training", "--continue-training", dest="continue_training", action="store_true", help="Continue training from the explicit model path if it exists.")
     return parser.parse_args()
-
-
-def resolve_active_bundle(dataset: str, runtime_dir: Path) -> Path | None:
-    dataset_dir = safe_dataset_dir_name(dataset)
-    finetuned_dir = runtime_dir / "experiments" / "finetuned" / dataset_dir
-    active_meta_path = finetuned_dir / "active_model.json"
-    if active_meta_path.exists():
-        try:
-            import json
-            meta = json.loads(active_meta_path.read_text(encoding="utf-8"))
-            bundle_path_str = meta.get("active_bundle_path", "")
-            if bundle_path_str:
-                bundle_path = Path(bundle_path_str)
-                if bundle_path.exists():
-                    return bundle_path
-        except Exception:
-            pass
-    candidate = finetuned_dir / "model_bundle.joblib"
-    if candidate.exists():
-        return candidate
-    return None
 
 
 def main() -> None:
@@ -128,11 +107,12 @@ def main() -> None:
     target_col = infer_target_col(args.dataset_path, args.target_col)
     date_col = infer_date_col(args.dataset_path, args.date_col)
 
-    if args.continue_training:
-        active_bundle = resolve_active_bundle(args.dataset, runtime_dir)
-        if active_bundle and active_bundle.exists():
-            print(f"[train] Found active finetuned bundle, continuing from: {active_bundle}")
-            args.model = str(active_bundle)
+    if args.continue_training and args.model:
+        model_path = Path(args.model)
+        if model_path.exists():
+            print(f"[train] Continuing from explicit model: {model_path}")
+        else:
+            print(f"[train] WARNING: --continue-training was set but explicit model was not found: {model_path}")
 
     if args.model and Path(args.model).suffix.lower() in {".pkl", ".joblib"}:
         cmd = [

@@ -49,8 +49,6 @@ def _run_m5(command: str, **ctx) -> None:
         _conf(ctx, "models_dir", DEFAULT_MODELS_DIR),
         "--run-id",
         run_id,
-        "--version",
-        _conf(ctx, "version", run_id),
         "--model-type",
         _conf(ctx, "model_type", "hist_gradient_boosting"),
         "--max-train-rows",
@@ -142,15 +140,12 @@ def _run_m5(command: str, **ctx) -> None:
                 print(f"[m5_airflow] Posted metrics to {LAUNCHER_URL}/api/accuracy")
                 
                 if job_id is not None:
-                    # Upload the generated forecast.png to the launcher via the new endpoint
-                    # m5_etl.py writes to models_dir / "m5_versions" / safe_name(version)
-                    def safe_name(value: str) -> str:
-                        safe = "".join(ch for ch in str(value).strip() if ch.isalnum() or ch in {"-", "_"}).strip("-_")
-                        return safe[:120] or "m5"
-                    version_val = safe_name(_conf(ctx, "version", run_id))
-                    version_dir = f"{_conf(ctx, 'models_dir', DEFAULT_MODELS_DIR)}/m5_versions/{version_val}"
+                    # Upload the generated forecast.png from the run artifact directory.
+                    artifact_dir = f"{_conf(ctx, 'work_dir', DEFAULT_WORK_DIR)}/{run_id}/artifact"
+                    forecast_path = f"{artifact_dir}/forecast.png"
+                    print(f"[m5_airflow] reading forecast image from {forecast_path}")
                     cat_res = subprocess.run([
-                        "docker", "exec", LAUNCHER_CONTAINER, "cat", f"{version_dir}/forecast.png"
+                        "docker", "exec", LAUNCHER_CONTAINER, "cat", forecast_path
                     ], capture_output=True, check=False)
                     if cat_res.returncode == 0 and cat_res.stdout:
                         requests.post(f"{LAUNCHER_URL}/api/jobs/{job_id}/forecast.png", 
@@ -179,7 +174,7 @@ def _run_m5(command: str, **ctx) -> None:
 with DAG(
     dag_id="m5_pipeline_train",
     default_args=default_args,
-    description="M5 bundle ETL -> contract validation -> train -> smoke test -> promote",
+    description="M5 bundle ETL -> contract validation -> train",
     schedule_interval=None,
     start_date=datetime(2026, 5, 11),
     catchup=False,
@@ -189,7 +184,7 @@ with DAG(
         "work_dir": DEFAULT_WORK_DIR,
         "models_dir": DEFAULT_MODELS_DIR,
         "model_type": "hist_gradient_boosting",
-        "max_train_rows": "2000000",
+        "max_train_rows": 0,
         "transform_chunk_series": "500",
     },
 ) as dag:
@@ -199,7 +194,5 @@ with DAG(
     load = PythonOperator(task_id="load", python_callable=lambda **ctx: _run_m5("load", **ctx))
     validate_contract = PythonOperator(task_id="validate_contract", python_callable=lambda **ctx: _run_m5("validate-contract", **ctx))
     train = PythonOperator(task_id="train", python_callable=lambda **ctx: _run_m5("train", **ctx))
-    smoke_test = PythonOperator(task_id="smoke_test", python_callable=lambda **ctx: _run_m5("smoke-test", **ctx))
-    promote_model = PythonOperator(task_id="promote_model", python_callable=lambda **ctx: _run_m5("promote-model", **ctx))
 
-    extract >> validate_bundle >> transform >> load >> validate_contract >> train >> smoke_test >> promote_model
+    extract >> validate_bundle >> transform >> load >> validate_contract >> train

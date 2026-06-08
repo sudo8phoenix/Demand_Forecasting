@@ -7,15 +7,8 @@
 
 const http = require("http");
 
-// In-memory DAG store — starts with the two system DAGs
+// In-memory DAG store — starts with the launcher system DAG
 const DAGS = {
-  eia_ingest: {
-    dag_id:            "eia_ingest",
-    is_paused:         false,
-    schedule_interval: "45 6 * * *",
-    description:       "Fetches hourly EIA electricity demand for 10 US grid regions into Postgres",
-    tags:              [{ name: "launcher" }, { name: "ingest" }],
-  },
   launcher_pipeline: {
     dag_id:            "launcher_pipeline",
     is_paused:         false,
@@ -27,14 +20,6 @@ const DAGS = {
 
 // In-memory DAG runs
 const DAG_RUNS = {
-  eia_ingest: [{
-    dag_run_id: "manual__2026-05-13T09:00:00+00:00",
-    dag_id:     "eia_ingest",
-    state:      "success",
-    start_date: "2026-05-13T09:00:00+00:00",
-    end_date:   "2026-05-13T09:04:22+00:00",
-    conf:       {},
-  }],
   launcher_pipeline: [{
     dag_run_id: "manual__2026-05-13T09:05:00+00:00",
     dag_id:     "launcher_pipeline",

@@ -32,9 +32,9 @@ def _conf(ctx, key: str, default: str = "") -> str:
 
 def _run_m5(command: str, **ctx) -> None:
     run_id = _conf(ctx, "run_id", ctx["dag_run"].run_id.replace(":", "_").replace("+", "_"))
-    active_version = ctx["ti"].xcom_pull(key="active_version", task_ids="resolve_active_version")
-    if not active_version:
-        raise RuntimeError("Could not resolve active_version from state.json")
+    model_artifact = _conf(ctx, "model_artifact")
+    if command == "infer" and not model_artifact:
+        raise RuntimeError("model_artifact is required for M5 inference")
     
     args = [
         "docker",
@@ -52,8 +52,6 @@ def _run_m5(command: str, **ctx) -> None:
         _conf(ctx, "models_dir", DEFAULT_MODELS_DIR),
         "--run-id",
         run_id,
-        "--version",
-        active_version,
         "--model-type",
         _conf(ctx, "model_type", "hist_gradient_boosting"),
         "--max-train-rows",
@@ -61,6 +59,8 @@ def _run_m5(command: str, **ctx) -> None:
         "--transform-chunk-series",
         _conf(ctx, "transform_chunk_series", "500"),
     ]
+    if command == "infer":
+        args.extend(["--model-artifact", model_artifact])
     
     if _conf(ctx, "learning_rate"):
         args.extend(["--learning-rate", _conf(ctx, "learning_rate")])
@@ -75,7 +75,7 @@ def _run_m5(command: str, **ctx) -> None:
     try:
         res = subprocess.run(args, check=True, capture_output=True, text=True)
         print(res.stdout)
-        if command == "smoke-test":
+        if command == "infer":
             smape = re.search(r'\[SMAPE\]\s+([\d.]+)', res.stdout)
             accuracy = re.search(r'\[ACCURACY\]\s+([\d.]+)', res.stdout)
             rmse = re.search(r'\[RMSE\]\s+([\d.]+)', res.stdout)
@@ -142,24 +142,21 @@ def _run_m5(command: str, **ctx) -> None:
                 print(f"[m5_airflow] Posted metrics to {LAUNCHER_URL}/api/accuracy")
                 
                 if job_id is not None:
-                    # Upload the generated forecast.png to the launcher via the new endpoint
-                    # m5_etl.py writes to models_dir / "m5_versions" / safe_name(version)
-                    def safe_name(value: str) -> str:
-                        safe = "".join(ch for ch in str(value).strip() if ch.isalnum() or ch in {"-", "_"}).strip("-_")
-                        return safe[:120] or "m5"
-                    version_val = safe_name(active_version)
-                    version_dir = f"{_conf(ctx, 'models_dir', DEFAULT_MODELS_DIR)}/m5_versions/{version_val}"
+                    # Upload the generated forecast_inference.png from the run output directory.
+                    run_output_dir = f"{_conf(ctx, 'work_dir', DEFAULT_WORK_DIR)}/{run_id}"
+                    forecast_path = f"{run_output_dir}/forecast_inference.png"
+                    print(f"[m5_airflow] reading forecast image from {forecast_path}")
                     cat_res = subprocess.run([
-                        "docker", "exec", LAUNCHER_CONTAINER, "cat", f"{version_dir}/forecast.png"
+                        "docker", "exec", LAUNCHER_CONTAINER, "cat", forecast_path
                     ], capture_output=True, check=False)
                     if cat_res.returncode == 0 and cat_res.stdout:
                         requests.post(f"{LAUNCHER_URL}/api/jobs/{job_id}/forecast.png", 
                                       data=cat_res.stdout, 
                                       headers={"Content-Type": "image/png"}, 
                                       timeout=10)
-                        print(f"[m5_airflow] Posted forecast.png to {LAUNCHER_URL}/api/jobs/{job_id}/forecast.png")
+                        print(f"[m5_airflow] Posted forecast_inference.png to {LAUNCHER_URL}/api/jobs/{job_id}/forecast.png")
                     else:
-                        print(f"[m5_airflow] Could not fetch forecast.png from container: {cat_res.stderr}")
+                        print(f"[m5_airflow] Could not fetch forecast_inference.png from container: {cat_res.stderr}")
             except Exception as exc:
                 print(f"[m5_airflow] Could not post metrics/image: {exc}")
 
@@ -175,30 +172,10 @@ def _run_m5(command: str, **ctx) -> None:
             print(exc.stderr)
         raise RuntimeError(f"M5 task '{command}' failed with exit code {exc.returncode}; see task log above for structured m5_error details.") from exc
 
-
-def _resolve_active_version(**ctx):
-    import json
-    
-    # Check if a specific version was passed via config
-    version = _conf(ctx, "version")
-    if version:
-        print(f"Using provided version: {version}")
-        ctx["ti"].xcom_push(key="active_version", value=version)
-        return
-
-    models_dir = _conf(ctx, "models_dir", DEFAULT_MODELS_DIR)
-    res = subprocess.run([
-        "docker", "exec", LAUNCHER_CONTAINER, "cat", f"{models_dir}/m5_active/state.json"
-    ], capture_output=True, text=True, check=True)
-    state = json.loads(res.stdout)
-    if not state.get("active_version"):
-        raise ValueError("active_version not found in state.json")
-    ctx["ti"].xcom_push(key="active_version", value=state["active_version"])
-
 with DAG(
     dag_id="m5_inference",
     default_args=default_args,
-    description="M5 bundle ETL -> contract validation -> smoke test (inference)",
+    description="M5 bundle ETL -> contract validation -> infer",
     schedule_interval=None,
     start_date=datetime(2026, 5, 11),
     catchup=False,
@@ -211,12 +188,11 @@ with DAG(
         "transform_chunk_series": "500",
     },
 ) as dag:
-    resolve_version = PythonOperator(task_id="resolve_active_version", python_callable=_resolve_active_version)
     extract = PythonOperator(task_id="extract", python_callable=lambda **ctx: _run_m5("extract", **ctx))
     validate_bundle = PythonOperator(task_id="validate_bundle", python_callable=lambda **ctx: _run_m5("validate-bundle", **ctx))
     transform = PythonOperator(task_id="transform", python_callable=lambda **ctx: _run_m5("transform", **ctx))
     load = PythonOperator(task_id="load", python_callable=lambda **ctx: _run_m5("load", **ctx))
     validate_contract = PythonOperator(task_id="validate_contract", python_callable=lambda **ctx: _run_m5("validate-contract", **ctx))
-    smoke_test = PythonOperator(task_id="smoke_test", python_callable=lambda **ctx: _run_m5("smoke-test", **ctx))
+    infer = PythonOperator(task_id="infer", python_callable=lambda **ctx: _run_m5("infer", **ctx))
 
-    resolve_version >> extract >> validate_bundle >> transform >> load >> validate_contract >> smoke_test
+    extract >> validate_bundle >> transform >> load >> validate_contract >> infer

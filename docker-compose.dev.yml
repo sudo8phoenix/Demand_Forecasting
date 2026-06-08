@@ -9,6 +9,7 @@ services:
   launcher:
     volumes:
       - ./server.js:/app/server.js
+      - ./server:/app/server
       - ./model_wrapper.py:/app/model_wrapper.py
       - ./train_wrapper.py:/app/train_wrapper.py
       - ./run_wrapper.py:/app/run_wrapper.py

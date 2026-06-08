@@ -42,7 +42,7 @@ export default defineConfig({
       env: {
         LAUNCHER_PORT:      "5557",
         // Isolated test DB — won't touch your real jobs.db
-        DB_PATH:            path.join(__dirname, "tests", "test.db"),
+        DB_PATH:            path.join(__dirname, "tests", ".tmp", "test.db"),
         // Mock Airflow instead of real Docker
         AIRFLOW_URL:        "http://localhost:9099",
         AIRFLOW_USERNAME:   "admin",
