@@ -1,8 +1,4 @@
 {
-  "eia_ingest": {
-    "schedule": "45 6 * * *",
-    "description": "EIA ingest"
-  },
   "launcher_pipeline": {
     "schedule": "0 8 * * *",
     "description": "Launcher pipeline"

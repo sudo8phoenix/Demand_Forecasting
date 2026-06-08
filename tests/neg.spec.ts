@@ -11,14 +11,14 @@ test("negative N1: POST /api/models with no body returns 400", async () => {
   expect((res.body as Record<string, unknown>).error).toBeTruthy();
 });
 
-// N2: POST /api/models — path exists on disk but has no recognised config file
+// N2: POST /api/models — invalid path or path without a recognised config file
 test("negative N2: POST /api/models with invalid model path returns 400", async () => {
   const res = await post("/api/models", {
     name: `bad_model_${Date.now()}`,
-    path: "C:\\Windows\\System32",          // exists, but no model.json / config.json
+    path: "C:\\Windows\\System32",          // exists on Windows, but not on every test host
   });
   expect(res.status).toBe(400);
-  expect((res.body as Record<string, unknown>).error).toMatch(/config/i);
+  expect((res.body as Record<string, unknown>).error).toMatch(/config|path does not exist/i);
 });
 
 // N3: POST /api/datasets — missing name

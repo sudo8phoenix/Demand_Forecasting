@@ -16,7 +16,7 @@ import pandas as pd
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import HistGradientBoostingRegressor, RandomForestRegressor
 from sklearn.impute import SimpleImputer
-from sklearn.metrics import mean_absolute_error, mean_squared_error
+from sklearn.metrics import mean_squared_error
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder
 
@@ -124,10 +124,62 @@ def paths(args: argparse.Namespace) -> dict[str, Path]:
         "raw": base / "raw",
         "transform": base / "transform",
         "loaded": base / "loaded",
-        "versions": Path(args.models_dir).resolve() / "m5_versions",
-        "active_dir": Path(args.models_dir).resolve() / "m5_active",
-        "state": Path(args.models_dir).resolve() / "m5_active" / "state.json",
+        "artifact": base / "artifact",
     }
+
+
+def run_artifact_dir(args: argparse.Namespace) -> Path:
+    return paths(args)["artifact"]
+
+
+def read_artifact_metadata(artifact_dir: Path) -> dict[str, Any]:
+    metadata = read_json(artifact_dir / "metadata.json", {})
+    model_metadata = read_json(artifact_dir / "model_metadata.json", {})
+    combined: dict[str, Any] = {}
+    if isinstance(metadata, dict):
+        combined.update(metadata)
+    if isinstance(model_metadata, dict):
+        combined.update({k: v for k, v in model_metadata.items() if k not in combined})
+    return combined
+
+
+def coerce_feature_list(value: Any) -> list[str]:
+    if isinstance(value, list):
+        return [str(item).strip() for item in value if str(item).strip()]
+    if isinstance(value, tuple):
+        return [str(item).strip() for item in value if str(item).strip()]
+    if isinstance(value, pd.Index):
+        return [str(item).strip() for item in value.tolist() if str(item).strip()]
+    return []
+
+
+def first_available_feature_list(*candidates: Any) -> list[str]:
+    for candidate in candidates:
+        feature_list = coerce_feature_list(candidate)
+        if feature_list:
+            return feature_list
+    return []
+
+
+def select_model_feature_list(bundle: Any, model: Any, metadata: dict[str, Any]) -> list[str]:
+    bundle_features = []
+    if isinstance(bundle, dict):
+        bundle_features = first_available_feature_list(
+            bundle.get("feature_list"),
+            bundle.get("features"),
+            bundle.get("metadata", {}).get("feature_list") if isinstance(bundle.get("metadata"), dict) else None,
+        )
+    metadata_features = first_available_feature_list(
+        metadata.get("feature_list"),
+        metadata.get("features"),
+        metadata.get("model_metadata", {}).get("feature_list") if isinstance(metadata.get("model_metadata"), dict) else None,
+    )
+    estimator_features = first_available_feature_list(getattr(model, "feature_names_in_", None))
+    canonical_features = list(REQUIRED_FEATURES)
+    feature_list = bundle_features or metadata_features or estimator_features or canonical_features
+    if not feature_list:
+        fail("Could not determine feature list for selected model artifact.")
+    return feature_list
 
 
 def read_json(path: Path, default: Any) -> Any:
@@ -504,6 +556,187 @@ def load_training_frame(parquet_path: Path, max_rows: int) -> pd.DataFrame:
     return df
 
 
+def compute_prediction_metrics(actual: np.ndarray, predicted: np.ndarray) -> dict[str, float]:
+    actual_arr = np.asarray(actual, dtype=float)
+    pred_arr = np.asarray(predicted, dtype=float)
+    abs_err = np.abs(actual_arr - pred_arr)
+    actual_abs_sum = float(np.sum(np.abs(actual_arr)))
+    wape = float(np.sum(abs_err) / max(actual_abs_sum, 1e-9))
+    sum_abs = np.abs(actual_arr) + np.abs(pred_arr)
+    smape = float(np.mean(200.0 * abs_err / np.maximum(sum_abs, 1e-9)))
+    rmse = float(np.sqrt(mean_squared_error(actual_arr, pred_arr)))
+    accuracy = max(0.0, min(100.0, 100.0 - (wape * 100.0)))
+    return {
+        "wape": wape,
+        "smape": smape,
+        "rmse": rmse,
+        "accuracy": accuracy,
+    }
+
+
+def render_validation_forecast_plot(
+    history_df: pd.DataFrame,
+    valid_df: pd.DataFrame,
+    pred_arr: np.ndarray,
+    metrics: dict[str, float],
+    output_path: Path,
+) -> None:
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    plt.rcParams.update({
+        "figure.facecolor": "#0b0f14",
+        "axes.facecolor": "#0b0f14",
+        "axes.edgecolor": "#223042",
+        "axes.labelcolor": "#b9c7d6",
+        "axes.titlecolor": "#f2f6fb",
+        "xtick.color": "#92a6b8",
+        "ytick.color": "#92a6b8",
+        "text.color": "#cdd6e0",
+        "font.size": 9,
+    })
+
+    fig = plt.figure(figsize=(11.8, 4.9))
+    fig.patch.set_facecolor("#0b0f14")
+    gs = fig.add_gridspec(nrows=2, ncols=1, height_ratios=[1.1, 8.9], hspace=0.0)
+    header_ax = fig.add_subplot(gs[0])
+    ax = fig.add_subplot(gs[1])
+    header_ax.set_facecolor("#0b0f14")
+    ax.set_facecolor("#0b0f14")
+    header_ax.axis("off")
+    fig.subplots_adjust(left=0.06, right=0.985, top=0.965, bottom=0.12)
+
+    history_mean = pd.Series(dtype=float)
+    if not history_df.empty:
+        history_mean = history_df.groupby("d_int")[TARGET_COLUMN].mean().tail(84)
+        ax.plot(
+            history_mean.index,
+            history_mean.values,
+            color="#7ea0be",
+            linewidth=1.8,
+            alpha=0.78,
+            solid_capstyle="round",
+            label="History",
+        )
+
+    valid_mean = valid_df.groupby("d_int")[TARGET_COLUMN].mean()
+    valid_df_copy = valid_df.copy()
+    valid_df_copy["preds"] = np.asarray(pred_arr, dtype=float)
+    pred_mean = valid_df_copy.groupby("d_int")["preds"].mean()
+
+    ax.plot(
+        valid_mean.index,
+        valid_mean.values,
+        color="#d0d8e0",
+        linewidth=2.0,
+        alpha=0.88,
+        solid_capstyle="round",
+        label="Actual",
+    )
+    ax.plot(
+        pred_mean.index,
+        pred_mean.values,
+        color="#25d8ff",
+        linewidth=2.5,
+        solid_capstyle="round",
+        label="Prediction",
+    )
+
+    overlap = valid_mean.index.intersection(pred_mean.index)
+    if len(overlap) > 0:
+        ax.fill_between(
+            overlap.to_numpy(),
+            valid_mean.loc[overlap].to_numpy(),
+            pred_mean.loc[overlap].to_numpy(),
+            color="#25d8ff",
+            alpha=0.06,
+        )
+
+    header_ax.text(
+        0.0,
+        0.72,
+        "M5 Validation Forecast",
+        ha="left",
+        va="center",
+        fontsize=16,
+        fontweight="semibold",
+        color="#f2f6fb",
+    )
+    header_ax.text(
+        0.0,
+        0.30,
+        "Averaged across all series over the 28-day validation horizon",
+        ha="left",
+        va="center",
+        fontsize=9,
+        color="#8da2b8",
+    )
+    metric_box = dict(boxstyle="round,pad=0.34", facecolor="#111720", edgecolor="#253244", linewidth=1.0, alpha=1.0)
+    metric_text = (
+        f"WAPE {metrics['wape'] * 100:.1f}%   "
+        f"SMAPE {metrics['smape']:.1f}   "
+        f"RMSE {metrics['rmse']:.2f}"
+    )
+    header_ax.text(1.0, 0.68, metric_text, ha="right", va="center", fontsize=9.5, color="#d6dee8", bbox=metric_box)
+
+    ax.grid(True, axis="y", color="#223042", alpha=0.55, linewidth=0.7)
+    ax.grid(False, axis="x")
+    ax.set_xlabel("Day Index")
+    ax.set_ylabel("Mean Sales")
+    for spine in ("top", "right"):
+        ax.spines[spine].set_visible(False)
+    for spine in ("left", "bottom"):
+        ax.spines[spine].set_color("#223042")
+        ax.spines[spine].set_linewidth(0.9)
+    ax.margins(x=0.02)
+
+    legend = ax.legend(
+        loc="upper left",
+        frameon=True,
+        facecolor="#111720",
+        edgecolor="#253244",
+        framealpha=1.0,
+        fontsize=9,
+    )
+    for text in legend.get_texts():
+        text.set_color("#d6dee8")
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    plt.savefig(output_path, dpi=170, bbox_inches="tight", facecolor=fig.get_facecolor())
+    plt.close()
+
+
+def validation_window_frames(parquet_path: Path, feature_list: list[str], valid_days: int = 28, history_days: int = 84) -> tuple[pd.DataFrame, pd.DataFrame]:
+    import pyarrow.dataset as ds
+
+    dataset = ds.dataset(parquet_path, format="parquet")
+    max_d_int = None
+    for batch in dataset.to_batches(columns=["d_int"], batch_size=250_000):
+        values = batch.column(0).to_numpy(zero_copy_only=False)
+        if values.size == 0:
+            continue
+        batch_max = int(np.max(values))
+        max_d_int = batch_max if max_d_int is None else max(max_d_int, batch_max)
+    if max_d_int is None:
+        fail("Could not determine validation window from canonical artifact.")
+
+    validation_start = max_d_int - valid_days + 1
+    history_start = validation_start - history_days
+    needed_columns = list(dict.fromkeys([*feature_list, TARGET_COLUMN, "d_int", "id", "date", "d"]))
+    window_df = pd.read_parquet(
+        parquet_path,
+        columns=needed_columns,
+        filters=[("d_int", ">=", history_start)],
+    )
+    window_df = window_df.sort_values(["d_int"]).reset_index(drop=True)
+    history_df = window_df[window_df["d_int"] < validation_start].copy()
+    valid_df = window_df[window_df["d_int"] >= validation_start].copy()
+    if valid_df.empty:
+        fail("Canonical artifact does not have enough days for a 28-day validation window.")
+    return history_df, valid_df
+
+
 def validate_contract(args: argparse.Namespace) -> None:
     parquet_path, _, metadata = loaded_artifacts(args)
     if metadata.get("target_column") != TARGET_COLUMN:
@@ -614,11 +847,6 @@ def train(args: argparse.Namespace) -> None:
     if missing:
         fail(f"Training artifact missing column(s): {', '.join(missing)}")
 
-    if max_rows > 0 and len(df) > max_rows:
-        df = df.sort_values(["d_int", "id"]).tail(max_rows).reset_index(drop=True)
-        log("m5_train_sampled_tail", max_train_rows=max_rows)
-        print(f"WARNING: --max-train-rows is {max_rows}, which aggressively truncates history.")
-
     valid_days = 28
     max_d_int = df["d_int"].max()
     validation_start = max_d_int - valid_days + 1
@@ -639,178 +867,34 @@ def train(args: argparse.Namespace) -> None:
         ],
         remainder="drop",
     )
-    model = None
-    active_path = paths(args)["active_dir"] / "model.joblib"
-    if active_path.exists():
-        try:
-            bundle = joblib.load(active_path)
-            base_model = bundle.get("model") or bundle.get("estimator")
-            if base_model:
-                import sys
-                from pathlib import Path
-                # model_wrapper.py is in the same directory
-                sys.path.append(str(Path(__file__).parent))
-                from model_wrapper import continue_fitted_estimator
-                
-                log("m5_train_continue", active_model=str(active_path))
-                model, continuation_mode = continue_fitted_estimator(base_model, train_df[features], train_df[TARGET_COLUMN])
-                log("m5_train_start", rows=len(df), train_rows=len(train_df), validation_rows=len(valid_df), features=len(features), continuation_mode=continuation_mode)
-        except Exception as e:
-            print(f"WARNING: Could not continue from active model: {e}. Building new model.")
-            
-    if model is None:
-        model = Pipeline([
-            ("preprocessor", preprocessor),
-            ("estimator", build_estimator(args)),
-        ])
-        log("m5_train_start", rows=len(df), train_rows=len(train_df), validation_rows=len(valid_df), features=len(features), model_type=args.model_type)
-        model.fit(train_df[features], train_df[TARGET_COLUMN])
+    model = Pipeline([
+        ("preprocessor", preprocessor),
+        ("estimator", build_estimator(args)),
+    ])
+    log("m5_train_start", rows=len(df), train_rows=len(train_df), validation_rows=len(valid_df), features=len(features), model_type=args.model_type)
+    model.fit(train_df[features], train_df[TARGET_COLUMN])
     preds = model.predict(valid_df[features])
-    rmse = float(np.sqrt(mean_squared_error(valid_df[TARGET_COLUMN], preds)))
-    mae = float(mean_absolute_error(valid_df[TARGET_COLUMN], preds))
     
     actual_arr = valid_df[TARGET_COLUMN].to_numpy(dtype=float)
     pred_arr = np.asarray(preds, dtype=float)
-    abs_err = np.abs(actual_arr - pred_arr)
-    actual_abs_sum = float(np.sum(np.abs(actual_arr)))
-    # True WAPE is sum(|A-F|) / sum(|A|). We guard only against a zero-denominator edge case.
-    wape = float(np.sum(abs_err) / max(actual_abs_sum, 1e-9))
-    sum_abs = np.abs(actual_arr) + np.abs(pred_arr)
-    smape = float(np.mean(200.0 * abs_err / np.maximum(sum_abs, 1e-9)))
-    
-    accuracy = max(0.0, min(100.0, 100.0 - (wape * 100.0)))
+    metrics = compute_prediction_metrics(actual_arr, pred_arr)
+    rmse = metrics["rmse"]
+    wape = metrics["wape"]
+    smape = metrics["smape"]
+    accuracy = metrics["accuracy"]
 
-    version = safe_name(args.version or args.run_id)
-    version_dir = paths(args)["versions"] / version
-    version_dir.mkdir(parents=True, exist_ok=True)
+    artifact_dir = run_artifact_dir(args)
+    artifact_dir.mkdir(parents=True, exist_ok=True)
     
     # Generate prediction graph
     try:
-        import matplotlib
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt
-        plt.rcParams.update({
-            "figure.facecolor": "#0b0f14",
-            "axes.facecolor": "#0b0f14",
-            "axes.edgecolor": "#223042",
-            "axes.labelcolor": "#b9c7d6",
-            "axes.titlecolor": "#f2f6fb",
-            "xtick.color": "#92a6b8",
-            "ytick.color": "#92a6b8",
-            "text.color": "#cdd6e0",
-            "font.size": 9,
-        })
-
-        fig = plt.figure(figsize=(11.8, 4.6))
-        fig.patch.set_facecolor("#0b0f14")
-        gs = fig.add_gridspec(nrows=2, ncols=1, height_ratios=[1.15, 8.85], hspace=0.0)
-        header_ax = fig.add_subplot(gs[0])
-        ax = fig.add_subplot(gs[1])
-        header_ax.set_facecolor("#0b0f14")
-        ax.set_facecolor("#0b0f14")
-        header_ax.axis("off")
-        fig.subplots_adjust(left=0.06, right=0.985, top=0.965, bottom=0.12)
-
-        history_size = min(3 * 28, len(train_df))
-        if history_size > 0:
-            hist_df = train_df.groupby("d_int")[TARGET_COLUMN].mean().tail(history_size)
-            ax.plot(
-                hist_df.index,
-                hist_df.values,
-                color="#6f8596",
-                linewidth=1.0,
-                alpha=0.18,
-                linestyle="-",
-                solid_capstyle="round",
-            )
-        
-        valid_mean = valid_df.groupby("d_int")[TARGET_COLUMN].mean()
-        # To get prediction means by day, we need to associate preds with valid_df
-        valid_df_copy = valid_df.copy()
-        valid_df_copy["preds"] = pred_arr
-        pred_mean = valid_df_copy.groupby("d_int")["preds"].mean()
-
-        ax.plot(
-            valid_mean.index,
-            valid_mean.values,
-            color="#c7d0d9",
-            linewidth=1.7,
-            alpha=0.82,
-            solid_capstyle="round",
+        render_validation_forecast_plot(
+            history_df=train_df,
+            valid_df=valid_df,
+            pred_arr=pred_arr,
+            metrics=metrics,
+            output_path=artifact_dir / "forecast.png",
         )
-        ax.plot(
-            pred_mean.index,
-            pred_mean.values,
-            color="#25d8ff",
-            linewidth=2.4,
-            solid_capstyle="round",
-        )
-
-        overlap = valid_mean.index.intersection(pred_mean.index)
-        if len(overlap) > 0:
-            ax.fill_between(
-                overlap.to_numpy(),
-                valid_mean.loc[overlap].to_numpy(),
-                pred_mean.loc[overlap].to_numpy(),
-                color="#25d8ff",
-                alpha=0.045,
-            )
-
-        header_ax.text(
-            0.0,
-            0.70,
-            "Validation Forecast",
-            ha="left",
-            va="center",
-            fontsize=16,
-            fontweight="semibold",
-            color="#f2f6fb",
-        )
-        header_ax.text(
-            0.0,
-            0.28,
-            "Averaged across the 28-day validation horizon",
-            ha="left",
-            va="center",
-            fontsize=9,
-            color="#8da2b8",
-        )
-        metric_box = dict(boxstyle="round,pad=0.34", facecolor="#111720", edgecolor="#253244", linewidth=1.0, alpha=1.0)
-        header_ax.text(1.0, 0.68, f"WAPE {wape * 100:.1f}%", ha="right", va="center", fontsize=9.5, color="#d6dee8", bbox=metric_box)
-        header_ax.text(0.83, 0.68, f"SMAPE {smape:.1f}", ha="right", va="center", fontsize=9.5, color="#d6dee8", bbox=metric_box)
-        header_ax.text(0.66, 0.68, f"RMSE {rmse:.2f}", ha="right", va="center", fontsize=9.5, color="#d6dee8", bbox=metric_box)
-        ax.grid(True, axis="y", color="#223042", alpha=0.55, linewidth=0.7)
-        ax.grid(False, axis="x")
-        ax.set_xlabel("Day")
-        ax.set_ylabel("Mean sales")
-        for spine in ("top", "right"):
-            ax.spines[spine].set_visible(False)
-        for spine in ("left", "bottom"):
-            ax.spines[spine].set_color("#223042")
-            ax.spines[spine].set_linewidth(0.9)
-        ax.margins(x=0.02)
-        if len(valid_mean.index):
-            ax.annotate(
-                "Actual",
-                xy=(valid_mean.index[-1], valid_mean.values[-1]),
-                xytext=(8, 0),
-                textcoords="offset points",
-                color="#d3dbe3",
-                fontsize=9,
-                va="center",
-            )
-        if len(pred_mean.index):
-            ax.annotate(
-                "Prediction",
-                xy=(pred_mean.index[-1], pred_mean.values[-1]),
-                xytext=(8, -10),
-                textcoords="offset points",
-                color="#25d8ff",
-                fontsize=9,
-                va="center",
-            )
-        plt.savefig(version_dir / "forecast.png", dpi=170, bbox_inches="tight", facecolor=fig.get_facecolor())
-        plt.close()
     except Exception as e:
         print(f"Failed to generate forecast graph: {e}")
     bundle = {
@@ -821,18 +905,9 @@ def train(args: argparse.Namespace) -> None:
         "categorical_columns": cat_cols,
         "metadata": metadata,
     }
-    joblib.dump(bundle, version_dir / "model.joblib")
-    metrics = {
-        "rmse": rmse,
-        "mae": mae,
-        "wape": wape,
-        "smape": smape,
-        "accuracy": accuracy,
-        "train_rows": int(len(train_df)),
-        "validation_rows": int(len(valid_df)),
-    }
-    write_json(version_dir / "model_metadata.json", {
-        "version": version,
+    joblib.dump(bundle, artifact_dir / "model.joblib")
+    artifact_metadata = {
+        "version": safe_name(args.run_id),
         "model_type": args.model_type,
         "dataset_name": "m5_bundle",
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -842,124 +917,122 @@ def train(args: argparse.Namespace) -> None:
         "excluded_columns": EXCLUDED_COLUMNS,
         "categorical_columns": cat_cols,
         "canonical_artifact": str(parquet_path),
-        "metrics": metrics,
-    })
-    log("m5_train_complete", version=version, artifact=str(version_dir / "model.joblib"), **metrics)
+        "artifact_dir": str(artifact_dir),
+    }
+    metrics = {
+        "rmse": rmse,
+        "wape": wape,
+        "smape": smape,
+        "accuracy": accuracy,
+        "train_rows": int(len(train_df)),
+        "validation_rows": int(len(valid_df)),
+    }
+    artifact_metadata["metrics"] = metrics
+    write_json(artifact_dir / "metadata.json", artifact_metadata)
+    write_json(artifact_dir / "metrics.json", metrics)
+    log("m5_train_complete", artifact=str(artifact_dir / "model.joblib"), artifact_dir=str(artifact_dir), **metrics)
     print(f"[WAPE]     {wape:.6f}")
     print(f"[SMAPE]    {smape:.4f}")
     print(f"[RMSE]     {rmse:.4f}")
     print(f"[ACCURACY] {accuracy:.2f}")
 
 
-def load_version_bundle(args: argparse.Namespace) -> tuple[str, Path, dict[str, Any], dict[str, Any]]:
-    version = safe_name(args.version or args.run_id)
-    version_dir = paths(args)["versions"] / version
-    model_path = version_dir / "model.joblib"
-    meta_path = version_dir / "model_metadata.json"
-    if not model_path.exists() or not meta_path.exists():
-        fail(f"Version artifact is missing for {version}: {version_dir}")
-    return version, model_path, read_json(meta_path, {}), joblib.load(model_path)
+def load_artifact_bundle(artifact_dir: Path) -> tuple[Path, Path, dict[str, Any], dict[str, Any], Any]:
+    artifact_dir = artifact_dir.resolve()
+    model_path = artifact_dir / "model.joblib"
+    if not model_path.exists():
+        fail(f"Selected model artifact is missing model.joblib: {model_path}")
+    metadata = read_artifact_metadata(artifact_dir)
+    try:
+        bundle = joblib.load(model_path)
+    except Exception as exc:
+        fail(f"Could not load selected model artifact {model_path}: {exc}")
+    model = (bundle.get("model") or bundle.get("estimator")) if isinstance(bundle, dict) else bundle
+    if not hasattr(model, "predict"):
+        fail(f"Selected model artifact does not expose predict(): {model_path}")
+    return artifact_dir, model_path, metadata, bundle if isinstance(bundle, dict) else {"model": bundle}, model
 
 
-def smoke_test(args: argparse.Namespace) -> None:
+def run_selected_model_inference(args: argparse.Namespace) -> tuple[Path, Path, dict[str, Any], dict[str, Any], Any, list[str], pd.DataFrame, pd.DataFrame, np.ndarray, dict[str, float]]:
+    if not args.model_artifact:
+        fail("model_artifact is required for M5 inference")
     validate_contract(args)
-    parquet_path, _, metadata = loaded_artifacts(args)
-    version, model_path, model_meta, bundle = load_version_bundle(args)
-    if bundle.get("feature_list") != metadata.get("feature_list"):
-        fail("Smoke test refused model because feature contract does not match canonical artifact.")
-    import pyarrow.parquet as pq
-    pf = pq.ParquetFile(parquet_path)
-    sample_rows = max(1, min(10, int(args.smoke_rows)))
-    feature_list = bundle["feature_list"]
-    # Read only a tiny batch so the smoke test stays memory-safe even when the
-    # canonical artifact is stored in large row groups.
-    batch = next(pf.iter_batches(batch_size=sample_rows, columns=feature_list))
-    df = batch.to_pandas().head(sample_rows)
-    preds = bundle["model"].predict(df[feature_list])
-    if len(preds) != len(df) or not np.all(np.isfinite(preds)):
-        fail("Smoke inference failed: predictions are missing or non-finite.")
-    log("m5_smoke_test_ok", version=version, model=str(model_path), rows=len(df), prediction_min=float(np.min(preds)), prediction_max=float(np.max(preds)))
-    metrics = model_meta.get("metrics") if isinstance(model_meta, dict) else None
-    if isinstance(metrics, dict):
-        wape = metrics.get("wape")
-        smape = metrics.get("smape")
-        rmse = metrics.get("rmse")
-        accuracy = metrics.get("accuracy")
-        if wape is not None:
-            print(f"[WAPE]     {float(wape):.6f}")
-        if smape is not None:
-            print(f"[SMAPE]    {float(smape):.4f}")
-        if rmse is not None:
-            print(f"[RMSE]     {float(rmse):.4f}")
-        if accuracy is not None:
-            print(f"[ACCURACY] {float(accuracy):.2f}")
+    parquet_path, _, canonical_metadata = loaded_artifacts(args)
+    selected_artifact_dir = Path(args.model_artifact).resolve()
+    artifact_dir, model_path, model_metadata, bundle, model = load_artifact_bundle(selected_artifact_dir)
+    feature_list = select_model_feature_list(bundle, model, model_metadata)
+
+    canonical_features = canonical_metadata.get("feature_list") or []
+    missing_features = [col for col in feature_list if col not in canonical_features]
+    if missing_features:
+        fail(f"Selected model cannot run on this dataset. Missing feature columns: {', '.join(missing_features)}")
+
+    history_df, valid_df = validation_window_frames(parquet_path, feature_list)
+    X = valid_df[feature_list]
+    try:
+        preds = model.predict(X)
+    except Exception as exc:
+        fail(
+            f"Selected model failed during predict(). "
+            f"Model: {model_path}. "
+            f"Rows: {len(X)}. "
+            f"Features: {len(X.columns)}. "
+            f"Reason: {exc}"
+        )
+
+    pred_arr = np.asarray(preds, dtype=float)
+    if np.any(pred_arr < 0):
+        pred_arr = np.clip(pred_arr, 0, None)
+    actual_arr = valid_df[TARGET_COLUMN].to_numpy(dtype=float)
+    metrics = compute_prediction_metrics(actual_arr, pred_arr)
+    return artifact_dir, model_path, model_metadata, bundle, model, feature_list, history_df, valid_df, pred_arr, metrics
 
 
-def promote_model(args: argparse.Namespace) -> None:
-    smoke_test(args)
-    version, model_path, model_meta, _ = load_version_bundle(args)
-    p = paths(args)
-    state = read_json(p["state"], {"active_version": None, "previous_active_version": None, "history": []})
-    previous = state.get("active_version")
-    state.update({
-        "active_version": version,
-        "previous_active_version": previous,
-        "active_model_path": str(model_path),
-        "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+def infer(args: argparse.Namespace) -> None:
+    artifact_dir, model_path, model_meta, bundle, model, feature_list, history_df, valid_df, pred_arr, metrics = run_selected_model_inference(args)
+    run_dir_path = run_dir(args)
+    run_dir_path.mkdir(parents=True, exist_ok=True)
+
+    try:
+        render_validation_forecast_plot(
+            history_df=history_df,
+            valid_df=valid_df,
+            pred_arr=pred_arr,
+            metrics=metrics,
+            output_path=run_dir_path / "forecast_inference.png",
+        )
+    except Exception as exc:
+        print(f"Failed to generate inference forecast graph: {exc}")
+
+    prediction_rows = valid_df[["id", "date", "d_int"]].copy() if {"id", "date", "d_int"}.issubset(valid_df.columns) else valid_df[["d_int"]].copy()
+    prediction_rows["actual"] = valid_df[TARGET_COLUMN].to_numpy(dtype=float)
+    prediction_rows["prediction"] = pred_arr
+    prediction_rows.to_csv(run_dir_path / "predictions.csv", index=False)
+    write_json(run_dir_path / "metrics.json", {
+        **metrics,
+        "rows": int(len(valid_df)),
+        "features": int(len(feature_list)),
+        "model_artifact": str(artifact_dir),
     })
-    history = state.get("history") if isinstance(state.get("history"), list) else []
-    history.append({"event": "promote", "version": version, "previous": previous, "at": state["updated_at"]})
-    state["history"] = history[-50:]
-    write_json(p["state"], state)
-    shutil.copy2(model_path, p["active_dir"] / "model.joblib")
-    write_json(p["active_dir"] / "model_metadata.json", model_meta)
-    log("m5_promote_complete", version=version, previous_active_version=previous, active_model_path=str(model_path))
-
-
-def rollback(args: argparse.Namespace) -> None:
-    p = paths(args)
-    state = read_json(p["state"], {})
-    target = args.version or state.get("previous_active_version")
-    if not target:
-        fail("No rollback target supplied and no previous_active_version is recorded.")
-    target = safe_name(target)
-    version_dir = p["versions"] / target
-    model_path = version_dir / "model.joblib"
-    meta_path = version_dir / "model_metadata.json"
-    if not model_path.exists() or not meta_path.exists():
-        fail(f"Rollback target version is missing: {target}")
-    previous = state.get("active_version")
-    state.update({
-        "active_version": target,
-        "previous_active_version": previous,
-        "active_model_path": str(model_path),
-        "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-    })
-    history = state.get("history") if isinstance(state.get("history"), list) else []
-    history.append({"event": "rollback", "version": target, "previous": previous, "at": state["updated_at"]})
-    state["history"] = history[-50:]
-    write_json(p["state"], state)
-    p["active_dir"].mkdir(parents=True, exist_ok=True)
-    shutil.copy2(model_path, p["active_dir"] / "model.joblib")
-    shutil.copy2(meta_path, p["active_dir"] / "model_metadata.json")
-    log("m5_rollback_complete", restored_version=target, previous_active_version=previous)
-
-
-def status(args: argparse.Namespace) -> None:
-    p = paths(args)
-    state = read_json(p["state"], {})
-    loaded = p["loaded"] / "canonical_m5_metadata.json"
-    payload = {
-        "run_id": args.run_id,
-        "run_dir": str(p["base"]),
-        "state": state,
-        "loaded_metadata": read_json(loaded, None) if loaded.exists() else None,
-    }
-    print(json.dumps(payload, indent=2, sort_keys=True, default=str))
+    log(
+        "m5_infer_complete",
+        artifact=str(model_path),
+        artifact_dir=str(artifact_dir),
+        run_dir=str(run_dir_path),
+        rows=len(valid_df),
+        features=len(feature_list),
+        prediction_min=float(np.min(pred_arr)),
+        prediction_max=float(np.max(pred_arr)),
+        **metrics,
+    )
+    print(f"[WAPE]     {metrics['wape']:.6f}")
+    print(f"[SMAPE]    {metrics['smape']:.4f}")
+    print(f"[RMSE]     {metrics['rmse']:.4f}")
+    print(f"[ACCURACY] {metrics['accuracy']:.2f}")
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="M5 Airflow-owned ETL, training, promotion, and rollback helper.")
+    parser = argparse.ArgumentParser(description="M5 Airflow-owned ETL for training and inference.")
     parser.add_argument("command", choices=[
         "extract",
         "validate-bundle",
@@ -967,21 +1040,17 @@ def parse_args() -> argparse.Namespace:
         "load",
         "validate-contract",
         "train",
-        "smoke-test",
-        "promote-model",
-        "rollback",
-        "status",
+        "infer",
     ])
     parser.add_argument("--bundle-dir", default="/app/datasets/m5_bundle")
     parser.add_argument("--work-dir", default="/app/m5_runs")
     parser.add_argument("--models-dir", default="/app/models")
     parser.add_argument("--run-id", default=default_run_id())
-    parser.add_argument("--version", default="")
+    parser.add_argument("--model-artifact", default="")
     parser.add_argument("--model-type", choices=["hist_gradient_boosting", "random_forest", "lightgbm", "xgboost"], default="hist_gradient_boosting")
     parser.add_argument("--max-train-rows", type=int, default=2000000)
     parser.add_argument("--transform-chunk-series", type=int, default=500)
     parser.add_argument("--random-state", type=int, default=42)
-    parser.add_argument("--smoke-rows", type=int, default=10)
     parser.add_argument("--learning-rate", type=float, default=None)
     parser.add_argument("--n-estimators", type=int, default=None)
     parser.add_argument("--num-leaves", type=int, default=None)
@@ -998,10 +1067,7 @@ def main() -> None:
         "load": load,
         "validate-contract": validate_contract,
         "train": train,
-        "smoke-test": smoke_test,
-        "promote-model": promote_model,
-        "rollback": rollback,
-        "status": status,
+        "infer": infer,
     }
     try:
         commands[args.command](args)

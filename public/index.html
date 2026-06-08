@@ -377,11 +377,11 @@
     .ph-chart-legend{display:flex;gap:14px}
     .ph-legend-item{display:flex;align-items:center;gap:5px;font-family:'DM Mono',monospace;font-size:10px;color:var(--text-dim)}
     .ph-legend-dot{width:8px;height:8px;border-radius:50%;flex-shrink:0}
-    .ph-hist-panel{background:var(--bg-panel);border:1px solid var(--border);border-radius:8px;overflow:hidden}
+    .ph-hist-panel{background:var(--bg-panel);border:1px solid var(--border);border-radius:8px;overflow:auto}
     .ph-hist-head{padding:10px 16px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between}
     .ph-hist-label{font-family:'DM Mono',monospace;font-size:10px;letter-spacing:.15em;text-transform:uppercase;color:var(--text-muted)}
     .ph-hist-count{font-family:'DM Mono',monospace;font-size:10px;color:var(--text-dim)}
-    .ph-hist-table{width:100%;border-collapse:collapse}
+    .ph-hist-table{width:100%;min-width:860px;border-collapse:collapse}
     .ph-hist-table thead tr{border-bottom:1px solid var(--border)}
     .ph-hist-table th{font-family:'DM Mono',monospace;font-size:9px;letter-spacing:.12em;text-transform:uppercase;color:var(--text-dim);padding:9px 14px;text-align:left;font-weight:400;white-space:nowrap}
     .ph-hist-table td{padding:11px 14px;border-bottom:1px solid rgba(30,37,48,.5);font-family:'DM Mono',monospace;font-size:11px;color:var(--text-muted);vertical-align:middle}
@@ -408,6 +408,18 @@
     .ph-tog-active-sma{color:var(--warn)!important;border-color:rgba(255,179,71,.45)!important;background:rgba(255,179,71,.1)!important}
     .ph-tog-active-both{color:var(--text)!important;border-color:var(--border-hi)!important;background:rgba(255,255,255,.06)!important}
     .ph-legend-item.ph-leg-dimmed{opacity:.25}
+
+    @media (max-width: 1200px){
+      .ph-stat-strip{grid-template-columns:repeat(2,minmax(0,1fr))}
+    }
+    @media (max-width: 720px){
+      .ph-stat-strip{grid-template-columns:1fr}
+      .ph-stat-card{padding:10px 12px}
+      .ph-stat-value{font-size:18px}
+      .ph-hist-table th,.ph-hist-table td{padding-left:10px;padding-right:10px}
+      .acc-track{flex-basis:56px}
+      .acc-num{min-width:0;white-space:nowrap}
+    }
 
     /* ══ PUBLISH VIEW ══ */
     .publish-layout{display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:start}
@@ -914,7 +926,7 @@
         </div>
         <div class="ph-chart-panel" id="ph-chart-panel" style="display:none">
           <div class="ph-chart-head">
-            <span class="ph-chart-label">Model Accuracy Chart</span>
+            <span class="ph-chart-label">Model Metrics Trend</span>
             <div style="display:flex;gap:12px;align-items:center">
               <div class="ph-chart-legend" id="ph-chart-legend">
                 <div class="ph-legend-item" id="ph-leg-acc"><div class="ph-legend-dot" style="background:#00e89a"></div>WAPE %</div>
@@ -1095,6 +1107,7 @@ let viewingJobId      = null;
 let selectedModelId   = null;
 let selectedDatasetId = null;
 let modelValid        = false;
+let currentView       = "list";
 let pollerHandle      = null;
 let listRefreshHandle = null;
 let logOffset         = 0;
@@ -1220,10 +1233,7 @@ function isM5BundleDataset(dataset){
   if(!dataset) return false;
   if(dataset.m5===true) return true;
   if(dataset.name==="m5_bundle") return true;
-  if(!dataset.path) return false;
-  const normalized=String(dataset.path).replace(/\\/g,'/');
-  const leaf=normalized.split('/').filter(Boolean).pop();
-  return leaf==="m5_bundle";
+  return false;
 }
 
 // ── button state ──────────────────────────────────────────────────────────────
@@ -1590,8 +1600,14 @@ async function populateModelDropdown(){
   let filtered = modelsCache.filter(m => (m.source || "uploaded") === source);
   if (source === "trained") {
     modelSel.setItems(filtered.map(m=>{
-      const meta=[m.version_tag,m.model_type,m.dataset_name].filter(Boolean).join(" | ");
-      return {value:m.id,label:meta?`${m.name} (${meta})`:m.name};
+      const meta=[m.dataset_name,m.source_kind||m.source].filter(Boolean).join(" • ");
+      const metric = m.artifact_metrics?.accuracy != null
+        ? `${Number(m.artifact_metrics.accuracy).toFixed(1)}%`
+        : m.artifact_metrics?.wape != null
+          ? `WAPE ${(Number(m.artifact_metrics.wape) * 100).toFixed(1)}%`
+          : "";
+      const suffix=[meta, metric].filter(Boolean).join(" • ");
+      return {value:m.id,label:suffix?`${m.name} (${suffix})`:m.name};
     }),"— select trained model —");
   } else {
     modelSel.setItems(filtered.map(m=>({value:m.id,label:m.name})),"— select model —");
@@ -1920,6 +1936,7 @@ const VIEW_TITLES={list:'Job History',job:'Launcher',models:'Models',datasets:'D
 const NAV_IDS={list:'nav-list',job:'nav-list',models:'nav-models',datasets:'nav-datasets',schedules:'nav-schedules',pipeline:'nav-pipeline',publish:'nav-publish'};
 
 function showView(which,jobId=null){
+  currentView = which;
   ['list','job','models','datasets','schedules','pipeline','publish'].forEach(v=>{
     document.getElementById(`view-${v}`).classList.toggle('active',v===which);
   });
@@ -1944,6 +1961,19 @@ function showView(which,jobId=null){
       history.pushState({},"",`?job=${jobId}`);
     } else { resetNewJob(); history.pushState({},"","?new"); }
   }
+}
+
+async function refreshCurrentView(){
+  if(currentView==='job'){
+    if(viewingJobId!==null) return loadJobDetail(viewingJobId);
+    return resetNewJob();
+  }
+  if(currentView==='list') return loadJobs();
+  if(currentView==='models') return loadModels();
+  if(currentView==='datasets') return loadDatasets();
+  if(currentView==='schedules') return Promise.all([loadSchedules(), populateScheduleDropdowns()]);
+  if(currentView==='pipeline') return loadPipelineHistory();
+  if(currentView==='publish') return populatePubModelDropdown().then(loadPublishView);
 }
 
 function setReadonly(on){ modelSel.setDisabled(on); datasetSel.setDisabled(on); document.getElementById("extra-args")[on?"setAttribute":"removeAttribute"]("readonly","") }
@@ -2113,9 +2143,9 @@ document.getElementById("btn-pipeline").addEventListener("click",async()=>{
     const body=useM5Pipeline
       ? {
           datasetId:selectedDatasetId,
+          modelId:selectedModelId,
           runId:`m5_${Date.now()}`,
           modelName: selectedModel?.name,
-          version: selectedModel?.version_tag,
           conf: {
             learning_rate: document.getElementById("m5-lr")?.value,
             n_estimators: document.getElementById("m5-nest")?.value,
@@ -2159,13 +2189,13 @@ document.getElementById("btn-save-model")?.addEventListener("click", async () =>
       document.getElementById("save-model-error").style.display = "none";
       btn.style.display = "none";
       inputEl.disabled = true;
-      loadModels().then(() => {
-        const sourceSel = document.getElementById("model-source-sel");
-        if (sourceSel && sourceSel.value !== "trained") {
-          sourceSel.value = "trained";
-          sourceSel.dispatchEvent(new Event("change"));
-        }
-      });
+      await loadModels();
+      const sourceSel = document.getElementById("model-source-sel");
+      if (sourceSel && sourceSel.value !== "trained") {
+        sourceSel.value = "trained";
+        sourceSel.dispatchEvent(new Event("change"));
+      }
+      await refreshCurrentView();
       toast("done", "Model Saved", `Model registered as ${newName}`);
     }
   } catch(e) {
@@ -2285,7 +2315,7 @@ function renderDagItem(d){
   const stateClass=runStateClass(d.last_run_state);
   const stateLabel=d.last_run_state||'never run';
   const lastRunStr=d.last_run_start?new Date(d.last_run_start).toLocaleString('en-GB',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}):'—';
-  const iconLabel=isHardcoded?(d.dag_id==='eia_ingest'?'EIA':'⬡'):(d.model_name?d.model_name.charAt(0).toUpperCase():'U');
+  const iconLabel=isHardcoded?'⬡':(d.model_name?d.model_name.charAt(0).toUpperCase():'U');
   const cronInputId=`cron-input-${dagDomId(d.dag_id)}`;
   const deleteBtn=isHardcoded
     ?`<button class="dag-del-btn" disabled title="Hardcoded DAG" style="opacity:.25;cursor:not-allowed">✕</button>`
@@ -2377,7 +2407,7 @@ async function loadSchedules(){
     const dags=await fetch(`${BACKEND}/api/airflow/dags`).then(r=>r.json());
     if(!Array.isArray(dags)) throw new Error(dags.error||'Bad response');
     // Sort: hardcoded first
-    const hcOrder=['eia_ingest','launcher_pipeline'];
+    const hcOrder=['launcher_pipeline'];
     dags.sort((a,b)=>{
       const ai=hcOrder.indexOf(a.dag_id),bi=hcOrder.indexOf(b.dag_id);
       if(ai!==-1&&bi!==-1) return ai-bi;
@@ -2574,11 +2604,12 @@ function renderPhTable(rows){
     const cls = phWapeClass(wapePct);
     const jobLabel=phJobTypeLabel(r.job_type);
     const jobClass=phJobTypeClass(r.job_type);
-    const jobId=r.job_display_id||r.job_id;
-    const jobPill=jobId?`<span class="job-pill ${jobClass}" onclick="event.stopPropagation();showView('job',${r.job_id})">${jobLabel} #${jobId}</span>`:'<span style="color:var(--text-dim);font-size:10px">—</span>';
+    const linkedJobId=r.resolved_job_id||r.job_id||r.resolved_train_job_id||r.train_job_id||null;
+    const jobId=r.job_display_id||linkedJobId;
+    const jobPill=jobId?`<span class="job-pill ${jobClass}" onclick="event.stopPropagation();showView('job',${linkedJobId})">${jobLabel} #${jobId}</span>`:'<span style="color:var(--text-dim);font-size:10px">—</span>';
     const modelObj=modelsCache.find(m=>m.name===modelName||m.name===r.model_name);
     const pubBtn=modelObj
-      ?`<button class="btn-pub-row" onclick="openRowPublishModal(${modelObj.id},'${escAttr(modelName)}',${r.job_id||'null'},${wapePct!=null?wapePct.toFixed(2):'null'})">↑ Publish</button>`
+      ?`<button class="btn-pub-row" onclick="openRowPublishModal(${modelObj.id},'${escAttr(modelName)}',${linkedJobId||'null'},${wapePct!=null?wapePct.toFixed(2):'null'})">↑ Publish</button>`
       :`<span style="font-family:'DM Mono',monospace;font-size:10px;color:var(--text-dim)">—</span>`;
     return `<tr>
       <td style="color:var(--text-dim)">${r.id}</td>

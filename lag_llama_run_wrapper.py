@@ -135,14 +135,21 @@ def main():
         tss.append(pd.Series(entry["target"], index=idx))
 
     # ── load predictor ────────────────────────────────────────────────────────
-    if args.finetuned:
+    model_root = Path(args.model).resolve() if args.model else script_dir
+    finetuned_dir = model_root / "experiments" / "finetuned" / args.dataset
+    if finetuned_dir.exists() and any(finetuned_dir.iterdir()):
         from gluonts.model.predictor import Predictor
-        finetuned_dir = script_dir / "experiments" / "finetuned" / args.dataset
-        if not finetuned_dir.exists():
-            print(f"[ERROR] No fine-tuned predictor found at {finetuned_dir}")
-            sys.exit(1)
         print(f"[run] Loading fine-tuned predictor from: {finetuned_dir}")
         predictor = Predictor.deserialize(finetuned_dir)
+    elif args.finetuned and args.model:
+        from gluonts.model.predictor import Predictor
+        explicit_model = Path(args.model)
+        if explicit_model.exists() and explicit_model.is_dir():
+            print(f"[run] Loading explicit fine-tuned predictor from: {explicit_model}")
+            predictor = Predictor.deserialize(explicit_model)
+        else:
+            print(f"[ERROR] No fine-tuned predictor found at {explicit_model}")
+            sys.exit(1)
     else:
         ckpt_path = Path(args.ckpt)
         if not ckpt_path.is_absolute():

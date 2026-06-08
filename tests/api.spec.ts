@@ -668,17 +668,17 @@ test.describe('Airflow proxy (offline — error shape assertions)', () => {
   });
 
   test('PATCH /api/airflow/dags/:dagId/schedule rejects missing cron', async () => {
-    const r = await patch('/api/airflow/dags/eia_ingest/schedule', {});
+    const r = await patch('/api/airflow/dags/launcher_pipeline/schedule', {});
     expect(r.status).toBe(400);
   });
 
   test('PATCH /api/airflow/dags/:dagId/schedule rejects malformed cron', async () => {
-    const r = await patch('/api/airflow/dags/eia_ingest/schedule', { cron: '* * *' });
+    const r = await patch('/api/airflow/dags/launcher_pipeline/schedule', { cron: '* * *' });
     expect(r.status).toBe(400);
   });
 
   test('POST /api/airflow/dags/:dagId/trigger returns 200 or 502 depending on Airflow availability', async () => {
-    const r = await post('/api/airflow/dags/eia_ingest/trigger', {});
+    const r = await post('/api/airflow/dags/launcher_pipeline/trigger', {});
     // 200 = Airflow is running locally; 502 = Airflow is offline (CI)
     expect([200, 502]).toContain(r.status);
     if (r.status === 200) {
@@ -689,7 +689,7 @@ test.describe('Airflow proxy (offline — error shape assertions)', () => {
   });
 
   test('PATCH /api/airflow/dags/:dagId/pause returns 200 or 502 depending on Airflow availability', async () => {
-    const r = await patch('/api/airflow/dags/eia_ingest/pause', { paused: true });
+    const r = await patch('/api/airflow/dags/launcher_pipeline/pause', { paused: true });
     expect([200, 502]).toContain(r.status);
     if (r.status === 200) {
       expect((r.body as Record<string, unknown>).ok).toBe(true);
@@ -703,14 +703,14 @@ test.describe('Airflow proxy (offline — error shape assertions)', () => {
     expect(r.status).toBe(404);
   });
 
-  test('DELETE /api/airflow/dags/eia_ingest returns 403 (system DAG)', async () => {
-    const r = await del('/api/airflow/dags/eia_ingest');
+  test('DELETE /api/airflow/dags/launcher_pipeline returns 403 (system DAG)', async () => {
+    const r = await del('/api/airflow/dags/launcher_pipeline');
     expect(r.status).toBe(403);
     expect((r.body as Record<string,unknown>).error).toMatch(/system/i);
   });
 
   test('GET /api/airflow/dags/:dagId/runs returns 200 or 502 depending on Airflow availability', async () => {
-    const r = await get('/api/airflow/dags/eia_ingest/runs');
+    const r = await get('/api/airflow/dags/launcher_pipeline/runs');
     // 200 = Airflow running locally; 502 = offline (CI)
     expect([200, 502]).toContain(r.status);
     if (r.status === 200) {
