@@ -692,7 +692,7 @@
             <div id="fresh-model-container" style="display:none; margin-bottom: 12px;">
               <div class="field-label">Model Type</div>
               <select id="fresh-model-type" class="extras-input" onchange="onFreshModelTypeChange()" style="height: 32px; font-size: 11px; width: 200px; cursor: pointer; margin-bottom: 12px;">
-                <option value="hist_gradient_boosting">LightGBM (HGB)</option>
+                <option value="hist_gradient_boosting">Hist Gradient Boosting</option>
                 <option value="xgboost">XGBoost</option>
                 <option value="random_forest">Random Forest</option>
               </select>
@@ -2146,12 +2146,14 @@ document.getElementById("btn-pipeline").addEventListener("click",async()=>{
           modelId:selectedModelId,
           runId:`m5_${Date.now()}`,
           modelName: selectedModel?.name,
+          modelType: sourceVal === "fresh" ? (document.getElementById("fresh-model-type")?.value || "hist_gradient_boosting") : undefined,
           conf: {
             learning_rate: document.getElementById("m5-lr")?.value,
             n_estimators: document.getElementById("m5-nest")?.value,
             num_leaves: document.getElementById("m5-leaves")?.value,
             max_depth: document.getElementById("m5-depth")?.value,
-            mode
+            mode,
+            model_type: sourceVal === "fresh" ? (document.getElementById("fresh-model-type")?.value || "hist_gradient_boosting") : undefined,
           }
         }
       : {modelId:selectedModelId,datasetId:selectedDatasetId||undefined,mode};

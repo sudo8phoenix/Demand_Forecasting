@@ -342,19 +342,13 @@ module.exports = function createJobsRouter(ctx = {}) {
 
   router.get("/api/jobs/:id/forecast.png", async (req, res) => {
     const id = parseInt(req.params.id);
-    const job = core.dbGet(`SELECT model_path, started_at, type FROM jobs WHERE id = ?`, [id]);
-    if (!job) return res.status(404).end();
     try {
       const stream = await core.minioGetObject(core.BUCKETS.outputs, `job_${id}/forecast.png`);
       res.setHeader("Content-Type", "image/png");
       res.setHeader("Cache-Control", "no-store");
       return stream.pipe(res);
     } catch (_) {}
-    const file = core.findForecastImage(id, job.model_path, job.started_at, job.type);
-    if (!file) return res.status(404).end();
-    res.setHeader("Content-Type", "image/png");
-    res.setHeader("Cache-Control", "no-store");
-    fs.createReadStream(file).pipe(res);
+    return res.status(404).json({ error: "Forecast image not found for this job" });
   });
 
   return router;
