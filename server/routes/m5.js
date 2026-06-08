@@ -3,6 +3,7 @@ const express = require("express");
 module.exports = function createM5Router(ctx = {}) {
   const core = ctx.core || require("../core");
   const router = express.Router();
+  const ALLOWED_MODEL_TYPES = new Set(["hist_gradient_boosting", "xgboost", "random_forest", "lightgbm"]);
 
   router.post("/api/m5/trigger", async (req, res) => {
     try {
@@ -26,6 +27,18 @@ module.exports = function createM5Router(ctx = {}) {
       } else if (req.body.modelName && !conf.model_name) {
         conf.model_name = String(req.body.modelName).trim();
       }
+      const requestedModelType = String(req.body.modelType || conf.model_type || "").trim();
+      if (mode !== "inference" && !req.body.modelId) {
+        if (!requestedModelType) {
+          return res.status(400).json({ error: "modelType is required for fresh M5 runs" });
+        }
+      }
+      if (requestedModelType) {
+        if (!ALLOWED_MODEL_TYPES.has(requestedModelType)) {
+          return res.status(400).json({ error: `Unsupported modelType: ${requestedModelType}` });
+        }
+        conf.model_type = requestedModelType;
+      }
       if (req.body.datasetId) {
         const ds = core.dbGet(`SELECT * FROM datasets WHERE id = ?`, [parseInt(req.body.datasetId, 10)]);
         if (!ds) return res.status(404).json({ error: "Dataset not found" });
@@ -42,6 +55,7 @@ module.exports = function createM5Router(ctx = {}) {
       conf.run_id = String(req.body.runId || conf.run_id || `m5_${Date.now()}`);
       if (req.body.modelType && !conf.model_type) conf.model_type = req.body.modelType;
       if (req.body.maxTrainRows && !conf.max_train_rows) conf.max_train_rows = String(req.body.maxTrainRows);
+      console.log(`[m5] trigger dag=${dagId} mode=${mode} model_type=${conf.model_type || "(default)"}`);
 
       const displayModelName = req.body.modelName || conf.model_name || conf.modelName || dagId;
       const data = await core.triggerAirflowDag(dagId, conf);
