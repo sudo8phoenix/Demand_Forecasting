@@ -128,6 +128,28 @@ function loadModelConfig(modelPath) {
   if (kind === "model.json") {
     const cfg = JSON.parse(fs.readFileSync(path.join(modelPath, "model.json"), "utf8"));
     cfg.model_type = cfg.model_type || "custom";
+    const modelValue = String(cfg.model_value || cfg.bundle_file || cfg.model_bundle || "").trim();
+    const inferredBundleNames = ["model.joblib", "model_bundle.joblib", "model.pkl", "model.pickle"];
+    const candidateValue = modelValue || inferredBundleNames.find((name) => fs.existsSync(path.join(modelPath, name))) || "";
+    if (candidateValue) {
+      const resolvedValue = path.isAbsolute(candidateValue) ? candidateValue : path.join(modelPath, candidateValue);
+      if (fs.existsSync(resolvedValue) && fs.statSync(resolvedValue).isFile()) {
+        const bundleFileName = path.basename(resolvedValue);
+        const bundleLivesInModelDir = path.resolve(path.dirname(resolvedValue)) === path.resolve(modelPath);
+        cfg.model_type = "pkl";
+        cfg.model_value = bundleLivesInModelDir ? bundleFileName : (modelValue || bundleFileName);
+        cfg.bundle_file = cfg.model_value;
+        cfg._runtimeModelValue = bundleLivesInModelDir ? cfg.model_value : resolvedValue;
+        cfg._pklFile = resolvedValue;
+        cfg._cwd = modelPath;
+        if (
+          cfg.train_script === "train_wrapper.py" &&
+          cfg.run_script === "run_wrapper.py"
+        ) {
+          cfg.model_param = "--model";
+        }
+      }
+    }
     if (
       !cfg.available_estimators &&
       cfg.train_script === "train_wrapper.py" &&
@@ -136,7 +158,7 @@ function loadModelConfig(modelPath) {
     ) {
       cfg.available_estimators = ["random_forest", "extra_trees", "hist_gradient_boosting", "lightgbm"];
     }
-    if (cfg.model_value) cfg._runtimeModelValue = cfg.model_value;
+    if (cfg.model_value && !cfg._runtimeModelValue) cfg._runtimeModelValue = cfg.model_value;
     return cfg;
   }
   if (kind === "config.json") {
@@ -181,7 +203,15 @@ function modelPrimaryPath(modelPath, cfg = null) {
   const ext = path.extname(modelPath).toLowerCase();
   if (ext === ".pkl" || ext === ".joblib") return modelPath;
   if (cfg?._pklFile) return cfg._pklFile;
+  if (cfg?.model_value && fs.existsSync(path.join(modelPath, cfg.model_value))) {
+    return path.join(modelPath, cfg.model_value);
+  }
   if (fs.existsSync(modelPath) && fs.statSync(modelPath).isDirectory()) {
+    const preferred = ["model.joblib", "model_bundle.joblib", "model.pkl", "model.pickle"];
+    for (const name of preferred) {
+      const candidate = path.join(modelPath, name);
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate;
+    }
     const files = fs.readdirSync(modelPath).filter((f) => [".pkl", ".joblib"].includes(path.extname(f).toLowerCase()));
     if (files.length) return path.join(modelPath, files[0]);
   }
@@ -490,16 +520,23 @@ function normalizeUploadedModelArtifact(modelDir) {
   }
 }
 
-function buildSavedModelConfig(job, modelName) {
+function buildSavedModelConfig(job, modelName, bundleFileName = "model.joblib") {
   const parentConfig = loadModelConfig(job.model_path) || {};
-  const modelType = parentConfig.model_type || "pkl_folder";
+  const inheritedTrainScript = parentConfig.train_script && parentConfig.train_script !== "N/A"
+    ? parentConfig.train_script
+    : "train_wrapper.py";
+  const inheritedRunScript = parentConfig.run_script && parentConfig.run_script !== "N/A"
+    ? parentConfig.run_script
+    : "run_wrapper.py";
   return {
     name: modelName,
-    model_type: modelType === "pkl" ? "pkl_folder" : modelType,
-    train_script: parentConfig.train_script || "train_wrapper.py",
-    run_script: parentConfig.run_script || "run_wrapper.py",
+    model_type: "pkl",
+    train_script: inheritedTrainScript,
+    run_script: inheritedRunScript,
     dataset_param: parentConfig.dataset_param || "--dataset",
-    model_param: parentConfig.model_param || "--model",
+    model_param: "--model",
+    model_value: bundleFileName,
+    bundle_file: bundleFileName,
   };
 }
 

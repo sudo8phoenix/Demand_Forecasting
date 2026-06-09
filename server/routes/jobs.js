@@ -6,6 +6,72 @@ module.exports = function createJobsRouter(ctx = {}) {
   const core = ctx.core || require("../core");
   const router = express.Router();
 
+  function parseJobExtraArgs(job) {
+    const raw = job?.extra_args;
+    if (!raw) return {};
+    if (typeof core.parseStoredJsonObject === "function") {
+      const parsed = core.parseStoredJsonObject(raw);
+      if (parsed && typeof parsed === "object") return parsed;
+    }
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function resolveM5PipelineArtifacts(job) {
+    if (job?.type !== "pipeline") return null;
+    const meta = parseJobExtraArgs(job);
+    const conf = meta?.conf && typeof meta.conf === "object" ? meta.conf : meta || {};
+    const runId = String(conf.run_id || meta?.run_id || "").trim();
+    const configuredWorkDir = String(conf.work_dir || process.env.M5_WORK_DIR || "/app/m5_runs").trim();
+    const artifactDirFromConf = String(conf.model_artifact || "").trim();
+    const candidateDirs = [];
+
+    if (artifactDirFromConf) {
+      candidateDirs.push(artifactDirFromConf);
+      const ext = path.extname(artifactDirFromConf).toLowerCase();
+      if (ext === ".joblib" || ext === ".pkl" || ext === ".pickle") {
+        candidateDirs.push(path.dirname(artifactDirFromConf));
+      }
+    }
+    if (runId) {
+      candidateDirs.push(path.join(configuredWorkDir, runId, "artifact"));
+      candidateDirs.push(path.join(configuredWorkDir, runId));
+    }
+
+    const preferredNames = ["model.joblib", "model_bundle.joblib", "model.pkl", "model.pickle"];
+    for (const candidateDir of candidateDirs) {
+      if (!candidateDir || !fs.existsSync(candidateDir)) continue;
+      const stat = fs.statSync(candidateDir);
+      if (stat.isFile()) {
+        const ext = path.extname(candidateDir).toLowerCase();
+        if ([".joblib", ".pkl", ".pickle"].includes(ext)) {
+          return {
+            bundleSourcePath: candidateDir,
+            artifactDir: path.dirname(candidateDir),
+            runId,
+          };
+        }
+        continue;
+      }
+      if (!stat.isDirectory()) continue;
+      for (const name of preferredNames) {
+        const bundlePath = path.join(candidateDir, name);
+        if (fs.existsSync(bundlePath) && fs.statSync(bundlePath).isFile()) {
+          return {
+            bundleSourcePath: bundlePath,
+            artifactDir: candidateDir,
+            runId,
+          };
+        }
+      }
+    }
+    return null;
+  }
+
   router.post("/api/pipeline", async (req, res) => {
     const { modelId, datasetId, table = "energy_consumption", gluontsName = "electricity", mode = "train" } = req.body;
     if (!modelId) return res.status(400).json({ error: "modelId required" });
@@ -114,9 +180,77 @@ module.exports = function createJobsRouter(ctx = {}) {
         core.copyDirectoryRecursive(sourceArtifactsDir, artifactsDir);
       }
 
+      const bundleCandidates = [
+        path.join(artifactsDir, "model.joblib"),
+        path.join(artifactsDir, "model_bundle.joblib"),
+        path.join(artifactsDir, "model.pkl"),
+        path.join(artifactsDir, "model.pickle"),
+      ];
+      let bundleFileName = "model.joblib";
+      let bundleSourcePath = bundleCandidates.find((candidate) => fs.existsSync(candidate) && fs.statSync(candidate).isFile()) || "";
+      if (!bundleSourcePath) {
+        const activeModelCandidates = [
+          path.join(artifactsDir, "active_model.json"),
+          path.join(sourceArtifactsDir, "active_model.json"),
+        ];
+        for (const activePath of activeModelCandidates) {
+          if (!fs.existsSync(activePath)) continue;
+          try {
+            const meta = JSON.parse(fs.readFileSync(activePath, "utf8"));
+            const activeBundlePath = String(meta?.active_bundle_path || "").trim();
+            if (activeBundlePath && fs.existsSync(activeBundlePath) && fs.statSync(activeBundlePath).isFile()) {
+              bundleSourcePath = activeBundlePath;
+              break;
+            }
+          } catch (e) {
+            console.warn(`[save-model] could not parse ${activePath}: ${e.message}`);
+          }
+        }
+      }
+      if (!bundleSourcePath && job.model_path && fs.existsSync(job.model_path)) {
+        const stat = fs.statSync(job.model_path);
+        if (stat.isFile() && [".joblib", ".pkl"].includes(path.extname(job.model_path).toLowerCase())) {
+          bundleSourcePath = job.model_path;
+        } else if (stat.isDirectory()) {
+          const sourceCandidates = [
+            path.join(job.model_path, "model.joblib"),
+            path.join(job.model_path, "model_bundle.joblib"),
+            path.join(job.model_path, "model.pkl"),
+            path.join(job.model_path, "model.pickle"),
+          ];
+          bundleSourcePath = sourceCandidates.find((candidate) => fs.existsSync(candidate) && fs.statSync(candidate).isFile()) || "";
+        }
+      }
+      if (!bundleSourcePath) {
+        const resolvedM5 = resolveM5PipelineArtifacts(job);
+        if (resolvedM5?.artifactDir && fs.existsSync(resolvedM5.artifactDir) && fs.statSync(resolvedM5.artifactDir).isDirectory()) {
+          core.copyDirectoryRecursive(resolvedM5.artifactDir, artifactsDir);
+        }
+        if (resolvedM5?.bundleSourcePath) {
+          bundleSourcePath = resolvedM5.bundleSourcePath;
+        }
+      }
+      if (!bundleSourcePath) {
+        return res.status(500).json({ error: "No reusable .joblib/.pkl bundle was found for this job" });
+      }
+      if (bundleSourcePath) {
+        const ext = path.extname(bundleSourcePath).toLowerCase();
+        bundleFileName = ext === ".pkl" ? "model.pkl" : "model.joblib";
+        fs.copyFileSync(bundleSourcePath, path.join(modelDir, bundleFileName));
+      }
+
+      const repoRoot = require("../config").ROOT_DIR;
+      for (const helperFile of ["train_wrapper.py", "run_wrapper.py", "model_wrapper.py", "_model_requirements.py"]) {
+        const sourceHelper = path.join(repoRoot, helperFile);
+        const destHelper = path.join(modelDir, helperFile);
+        if (fs.existsSync(sourceHelper) && !fs.existsSync(destHelper)) {
+          fs.copyFileSync(sourceHelper, destHelper);
+        }
+      }
+
       core.writeFileAtomic(
         path.join(modelDir, "model.json"),
-        JSON.stringify(core.buildSavedModelConfig(job, name), null, 2)
+        JSON.stringify(core.buildSavedModelConfig(job, name, bundleFileName), null, 2)
       );
       core.writeFileAtomic(
         path.join(modelDir, "metadata.json"),
@@ -126,6 +260,7 @@ module.exports = function createJobsRouter(ctx = {}) {
           source_model_name: job.model_name,
           source_model_path: job.model_path,
           dataset_name: job.dataset || "",
+          pipeline_run_id: resolveM5PipelineArtifacts(job)?.runId || "",
           saved_at: Date.now(),
         }, null, 2)
       );

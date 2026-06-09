@@ -396,6 +396,57 @@ test.describe('Models', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
+  test('buildSavedModelConfig writes saved PKL manifests with local bundle metadata', async () => {
+    const cfg = core.buildSavedModelConfig({
+      model_path: "/tmp/non-existent-parent-model",
+    }, "saved-rf", "model.pkl");
+
+    expect(cfg.model_type).toBe("pkl");
+    expect(cfg.model_param).toBe("--model");
+    expect(cfg.model_value).toBe("model.pkl");
+    expect(cfg.bundle_file).toBe("model.pkl");
+  });
+
+  test('buildSavedModelConfig does not keep N/A wrapper scripts from pipeline parents', async () => {
+    const cfg = core.buildSavedModelConfig({
+      model_path: "airflow://m5_pipeline_train",
+    }, "saved-m5", "model.joblib");
+
+    expect(cfg.model_type).toBe("pkl");
+    expect(cfg.train_script).toBe("train_wrapper.py");
+    expect(cfg.run_script).toBe("run_wrapper.py");
+    expect(cfg.model_param).toBe("--model");
+    expect(cfg.model_value).toBe("model.joblib");
+  });
+
+  test('loadModelConfig normalizes legacy generic wrapper manifests that point at a local bundle', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher_saved_bundle_'));
+    fs.writeFileSync(path.join(tmpDir, 'model.joblib'), 'stub');
+    fs.writeFileSync(
+      path.join(tmpDir, 'model.json'),
+      JSON.stringify({
+        name: 'SavedModel',
+        model_type: 'custom',
+        train_script: 'train_wrapper.py',
+        run_script: 'run_wrapper.py',
+        dataset_param: '--dataset',
+        model_param: '--model_path',
+        bundle_file: 'model.joblib',
+      }, null, 2),
+    );
+
+    const cfg = core.loadModelConfig(tmpDir);
+    expect(cfg).toBeTruthy();
+    expect(cfg.model_type).toBe('pkl');
+    expect(cfg.model_param).toBe('--model');
+    expect(cfg.model_value).toBe('model.joblib');
+    expect(cfg.bundle_file).toBe('model.joblib');
+    expect(cfg._runtimeModelValue).toBe('model.joblib');
+    expect(path.resolve(cfg._pklFile)).toBe(path.resolve(tmpDir, 'model.joblib'));
+
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
   test.afterAll(async () => {
     if (seededId) await cleanupModel(seededId);
     try { fs.rmSync(tempModelDir, { recursive: true }); } catch { /* ok */ }
@@ -900,6 +951,12 @@ test.describe('Display name resolution', () => {
     expect(modelsRes.status).toBe(200);
     const savedModel = (modelsRes.body as Array<Record<string, unknown>>).find(row => row.id === savedModelId);
     expect(savedModel?.source).toBe('trained');
+    expect(savedModel?.path).toBeTruthy();
+    if (savedModel?.path) {
+      expect(fs.existsSync(path.join(savedModel.path as string, 'model.joblib')) || fs.existsSync(path.join(savedModel.path as string, 'model.pkl'))).toBe(true);
+      const savedManifest = JSON.parse(fs.readFileSync(path.join(savedModel.path as string, 'model.json'), 'utf8')) as Record<string, unknown>;
+      expect(savedManifest.model_value).toBeTruthy();
+    }
 
     const savedDetail = await get(`/api/jobs/${jobId}`);
     expect(savedDetail.status).toBe(200);
@@ -910,6 +967,15 @@ test.describe('Display name resolution', () => {
     const savedJobs = (savedList.body as Record<string, unknown>).jobs as Array<Record<string, unknown>>;
     const savedJobRow = savedJobs.find(row => row.id === jobId);
     expect(savedJobRow?.display_model_name).toBe(saveName);
+
+    const savedRunRes = await post('/api/run', { modelId: savedModelId, datasetId });
+    expect(savedRunRes.status).toBe(202);
+    const savedRunJobId = (savedRunRes.body as Record<string, unknown>).jobId as number;
+    const savedRunJob = await waitForJobDone(savedRunJobId);
+    expect(savedRunJob.status).toBe('done');
+
+    const savedRunLog = await get(`/api/jobs/${savedRunJobId}/log`);
+    expect(((savedRunLog.body as Record<string, unknown>).log as string) || '').toContain('Using explicit bundle file');
 
     const accRes = await post('/api/accuracy', {
       model_name: 'm5_pipeline_train',

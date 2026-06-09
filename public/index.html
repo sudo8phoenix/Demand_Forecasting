@@ -422,38 +422,61 @@
     }
 
     /* ══ PUBLISH VIEW ══ */
-    .publish-layout{display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:start}
-    .publish-hero{background:rgba(0,212,255,0.04);border:1px solid rgba(0,212,255,0.15);border-radius:8px;padding:14px 16px;display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+    .publish-layout{display:grid;grid-template-columns:minmax(320px,420px) minmax(0,1fr);gap:18px;align-items:start}
+    .publish-hero{background:linear-gradient(180deg,rgba(0,212,255,0.07),rgba(0,212,255,0.02));border:1px solid rgba(0,212,255,0.18);border-radius:12px;padding:16px 18px;display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;box-shadow:inset 0 0 0 1px rgba(0,212,255,0.04)}
     .publish-hero-info{display:flex;flex-direction:column;gap:4px}
     .publish-hero-label{font-family:'DM Mono',monospace;font-size:9px;letter-spacing:.15em;text-transform:uppercase;color:var(--text-muted)}
     .publish-hero-tag{font-family:'DM Mono',monospace;font-size:18px;font-weight:500;color:var(--accent)}
     .publish-hero-sub{font-family:'DM Mono',monospace;font-size:10px;color:var(--text-dim)}
-    .version-card{background:var(--bg-panel);border:1px solid var(--border);border-radius:6px;overflow:hidden;transition:border-color .15s}
-    .version-card:hover{border-color:var(--border-hi)}
-    .version-card.is-latest{border-color:rgba(0,232,154,.35)}
-    .version-card-header{display:flex;align-items:center;gap:10px;padding:10px 14px}
-    .version-tag{font-family:'DM Mono',monospace;font-size:13px;font-weight:500;color:var(--text)}
-    .version-latest-badge{font-family:'DM Mono',monospace;font-size:9px;padding:2px 7px;border-radius:3px;border:1px solid rgba(0,232,154,.3);background:rgba(0,232,154,.08);color:var(--success);letter-spacing:.05em;text-transform:uppercase}
-    .version-meta{display:flex;gap:12px;flex-wrap:wrap;flex:1;justify-content:flex-end;align-items:center}
-    .version-meta-item{font-family:'DM Mono',monospace;font-size:10px;color:var(--text-dim);display:flex;gap:5px}
+    .version-history-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}
+    .version-history-meta{display:flex;flex-direction:column;gap:4px}
+    .version-history-label{font-family:'DM Mono',monospace;font-size:10px;letter-spacing:.18em;text-transform:uppercase;color:var(--text-muted)}
+    .version-history-sub{font-family:'DM Mono',monospace;font-size:10px;color:var(--text-dim)}
+    .version-card{background:linear-gradient(180deg,rgba(8,12,18,0.96),rgba(8,12,18,0.92));border:1px solid rgba(0,212,255,0.16);border-radius:14px;overflow:hidden;padding:16px 18px;transition:border-color .15s,transform .15s,box-shadow .15s;box-shadow:inset 0 0 0 1px rgba(0,212,255,0.03)}
+    .version-card:hover{border-color:rgba(0,212,255,0.28);transform:translateY(-1px)}
+    .version-card.is-latest{border-color:rgba(0,232,154,.3);box-shadow:inset 0 0 0 1px rgba(0,232,154,.05),0 16px 30px rgba(0,0,0,.18)}
+    .version-card-header{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+    .version-card-main{display:flex;flex-direction:column;gap:10px;min-width:0;flex:1}
+    .version-title-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+    .version-tag{font-family:'DM Mono',monospace;font-size:26px;line-height:1;font-weight:500;color:var(--text)}
+    .version-latest-badge{font-family:'DM Mono',monospace;font-size:9px;padding:3px 7px;border-radius:4px;border:1px solid rgba(0,232,154,.28);background:rgba(0,232,154,.08);color:var(--success);letter-spacing:.08em;text-transform:uppercase}
+    .version-meta{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+    .version-meta-item{font-family:'DM Mono',monospace;font-size:10px;color:var(--text-dim);display:inline-flex;gap:5px;padding:3px 8px;border-radius:999px;border:1px solid rgba(42,52,68,.95);background:rgba(255,255,255,.02)}
     .version-meta-item span{color:var(--text-muted)}
+    .version-card-side{display:flex;align-items:flex-start;gap:10px;flex-shrink:0}
+    .version-date{font-family:'DM Mono',monospace;font-size:11px;color:var(--text-dim);padding-top:3px;white-space:nowrap}
     .version-del-btn{background:none;border:none;color:var(--text-dim);cursor:pointer;font-size:13px;padding:3px 5px;transition:color .15s;flex-shrink:0}
     .version-del-btn:hover:not(:disabled){color:var(--error)}
     .version-del-btn:disabled{opacity:.25;cursor:not-allowed}
-    .version-notes{padding:0 14px 8px;font-family:'DM Mono',monospace;font-size:11px;color:var(--text-muted);line-height:1.6}
-    .version-files-toggle{padding:0 14px 10px;display:flex;gap:8px;align-items:center}
-    .btn-toggle-files{background:none;border:1px solid var(--border);border-radius:3px;color:var(--text-dim);font-family:'DM Mono',monospace;font-size:10px;padding:3px 9px;cursor:pointer;transition:all .15s}
-    .btn-toggle-files:hover{color:var(--accent);border-color:var(--accent)}
-    .version-file-list{padding:0 14px 12px;display:flex;flex-direction:column;gap:3px}
-    .version-file-item{display:flex;align-items:center;gap:8px;font-family:'DM Mono',monospace;font-size:10px;color:var(--text-muted);padding:3px 0}
-    .version-file-item a{color:var(--accent);text-decoration:none;font-size:10px;margin-left:auto;opacity:.7;transition:opacity .15s}
+    .version-notes{padding-top:2px;font-family:'DM Mono',monospace;font-size:16px;color:var(--text-muted);line-height:1.6}
+    .version-files-toggle{padding-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+    .btn-toggle-files{background:rgba(3,15,24,.9);border:1px solid rgba(0,212,255,.4);box-shadow:inset 0 0 0 1px rgba(0,212,255,.12);border-radius:6px;color:var(--accent);font-family:'DM Mono',monospace;font-size:12px;padding:6px 12px;cursor:pointer;transition:all .15s}
+    .btn-toggle-files:hover{border-color:var(--accent);background:rgba(0,212,255,.08)}
+    .btn-toggle-files.is-open{background:rgba(0,212,255,.1)}
+    .version-files-hint{font-family:'DM Mono',monospace;font-size:10px;color:var(--text-dim)}
+    .version-file-list{padding-top:10px;display:flex;flex-direction:column;gap:8px}
+    .version-file-item{display:flex;align-items:center;justify-content:space-between;gap:12px;font-family:'DM Mono',monospace;font-size:12px;color:var(--text-muted);padding:0}
+    .version-file-name{display:flex;align-items:center;gap:8px;min-width:0}
+    .version-file-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .version-file-item a{color:var(--accent);text-decoration:none;font-size:11px;letter-spacing:.04em;text-transform:lowercase;opacity:.85;transition:opacity .15s}
     .version-file-item a:hover{opacity:1}
     .pub-model-sel{height:36px;background:var(--bg-input);border:1px solid var(--border-hi);border-radius:4px;color:var(--text);font-family:'DM Mono',monospace;font-size:12px;padding:0 10px;width:100%}
     .pub-model-sel:focus{outline:none;border-color:var(--accent)}
     .acc-lookup{display:flex;gap:6px;align-items:center}
     .acc-lookup-result{font-family:'DM Mono',monospace;font-size:11px;color:var(--success)}
-    .versions-list{display:flex;flex-direction:column;gap:8px}
-    .versions-empty{padding:32px 16px;text-align:center;font-family:'DM Mono',monospace;font-size:12px;color:var(--text-dim);line-height:2}
+    .versions-list{display:flex;flex-direction:column;gap:12px}
+    .versions-empty{padding:32px 18px;text-align:center;font-family:'DM Mono',monospace;font-size:12px;color:var(--text-dim);line-height:2;border:1px dashed rgba(42,52,68,.9);border-radius:14px;background:rgba(255,255,255,.02)}
+    @media (max-width: 1080px){
+      .publish-layout{grid-template-columns:1fr}
+    }
+    @media (max-width: 720px){
+      .version-card{padding:14px}
+      .version-card-header{flex-direction:column}
+      .version-card-side{width:100%;justify-content:space-between}
+      .version-tag{font-size:22px}
+      .version-notes{font-size:14px}
+      .version-file-item{font-size:11px}
+    }
 
     /* ── toast ── */
     .toast{position:fixed;top:20px;right:20px;z-index:9999;min-width:260px;max-width:400px;padding:14px 18px;border-radius:6px;border:1px solid;font-family:'DM Mono',monospace;font-size:12px;line-height:1.5;display:flex;align-items:flex-start;gap:12px;box-shadow:0 8px 32px rgba(0,0,0,0.5);transform:translateX(calc(100% + 24px));transition:transform 0.3s cubic-bezier(0.34,1.56,0.64,1);cursor:pointer}
@@ -1006,8 +1029,11 @@
             </div>
           </div>
           <div>
-            <div class="sched-section-head" style="margin-bottom:10px">
-              <span class="sched-section-title">Version History</span>
+            <div class="version-history-head">
+              <div class="version-history-meta">
+                <span class="version-history-label">Version History</span>
+                <span class="version-history-sub" id="versions-summary">Select a model to inspect published versions.</span>
+              </div>
               <button class="btn-refresh-sm" onclick="loadPublishView()">↻ Refresh</button>
             </div>
             <div class="versions-list" id="versions-list">
@@ -2811,22 +2837,40 @@ function onPubModelChange(){
   pubModelId=parseInt(document.getElementById('pub-model-sel').value)||null;
   document.getElementById('pub-hero').style.display='none';
   document.getElementById('versions-list').innerHTML='<div class="versions-empty">Loading…</div>';
-  if(!pubModelId){document.getElementById('versions-list').innerHTML='<div class="versions-empty">Select a model.</div>';return}
+  if(!pubModelId){
+    const summary=document.getElementById('versions-summary');
+    if(summary) summary.textContent='Select a model to inspect published versions.';
+    document.getElementById('versions-list').innerHTML='<div class="versions-empty">Select a model.</div>';
+    return;
+  }
   loadPublishView();
 }
 
 async function loadPublishView(){
-  if(!pubModelId) return;
+  if(!pubModelId){
+    document.getElementById('pub-hero').style.display='none';
+    document.getElementById('versions-list').innerHTML='<div class="versions-empty">Select a model to see published versions.</div>';
+    const summary=document.getElementById('versions-summary');
+    if(summary) summary.textContent='Select a model to inspect published versions.';
+    return;
+  }
   try{
     const data=await fetch(`${BACKEND}/api/models/${pubModelId}/versions`).then(r=>r.json());
+    const summary=document.getElementById('versions-summary');
     if(data.latest){
       document.getElementById('pub-hero').style.display='flex';
       document.getElementById('pub-hero-tag').textContent=data.latest;
       const fc=(data.vlatest||[]).length;
       document.getElementById('pub-hero-sub').textContent=`${fc} file${fc!==1?'s':''}`;
     } else { document.getElementById('pub-hero').style.display='none'; }
+    if(summary){
+      const count=(data.versions||[]).length;
+      summary.textContent=count ? `${count} published version${count!==1?'s':''}` : 'No published versions yet.';
+    }
     renderVersionsList(data);
   }catch(e){
+    const summary=document.getElementById('versions-summary');
+    if(summary) summary.textContent='Version history unavailable.';
     document.getElementById('versions-list').innerHTML=`<div class="versions-empty">Could not load versions: ${esc(e.message)}</div>`;
   }
 }
@@ -2838,23 +2882,33 @@ function renderVersionsList(data){
   container.innerHTML=versions.map(v=>{
     const isLatest=v.tag===data.latest;
     const wapePctStr = v.accuracy != null ? (parseFloat(v.accuracy)).toFixed(1) + '%' : null;
+    const fileCount=(v.files||[]).length;
+    const filesOpen=isLatest;
     return `<div class="version-card ${isLatest?'is-latest':''}" id="vercard-${esc(v.tag)}">
       <div class="version-card-header">
-        <span class="version-tag">${esc(v.tag)}</span>
-        ${isLatest?'<span class="version-latest-badge">latest</span>':''}
-        <div class="version-meta">
-          ${wapePctStr?`<div class="version-meta-item">WAPE <span>${esc(wapePctStr)}</span></div>`:''}
-          ${v.jobId?`<div class="version-meta-item">job <span>#${esc(String(v.jobId))}</span></div>`:''}
-          <div class="version-meta-item">${esc(new Date(v.publishedAt).toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'}))}</div>
+        <div class="version-card-main">
+          <div class="version-title-row">
+            <span class="version-tag">${esc(v.tag)}</span>
+            ${isLatest?'<span class="version-latest-badge">latest</span>':''}
+          </div>
+          <div class="version-meta">
+            ${wapePctStr?`<div class="version-meta-item">WAPE <span>${esc(wapePctStr)}</span></div>`:''}
+            ${v.jobId?`<div class="version-meta-item">job <span>#${esc(String(v.jobId))}</span></div>`:''}
+            ${fileCount?`<div class="version-meta-item">files <span>${fileCount}</span></div>`:''}
+          </div>
         </div>
-        <button class="version-del-btn" ${isLatest?'disabled title="Cannot delete current latest"':''} data-tag="${escAttr(v.tag)}" onclick="deletePubVersion('${escAttr(v.tag)}')">✕</button>
+        <div class="version-card-side">
+          <div class="version-date">${esc(new Date(v.publishedAt).toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'}))}</div>
+          <button class="version-del-btn" ${isLatest?'disabled title="Cannot delete current latest"':''} data-tag="${escAttr(v.tag)}" onclick="deletePubVersion('${escAttr(v.tag)}')">✕</button>
+        </div>
       </div>
       ${v.notes?`<div class="version-notes">${esc(v.notes)}</div>`:''}
       <div class="version-files-toggle">
-        <button class="btn-toggle-files" onclick="toggleVersionFiles('${escAttr(v.tag)}')">▸ Files (${(v.files||[]).length})</button>
+        <button class="btn-toggle-files ${filesOpen?'is-open':''}" onclick="toggleVersionFiles('${escAttr(v.tag)}')">${filesOpen?'▾':'▸'} Files (${fileCount})</button>
+        <span class="version-files-hint">${isLatest?'Current published target for vlatest':'Historical version snapshot'}</span>
       </div>
-      <div class="version-file-list" id="verfiles-${esc(v.tag)}" style="display:none">
-        ${(v.files||[]).map(f=>`<div class="version-file-item"><span>${fileIcon(f.name)}${esc(f.name)}</span><a href="${esc(f.url)}" target="_blank" rel="noopener">↓ download</a></div>`).join('')}
+      <div class="version-file-list" id="verfiles-${esc(v.tag)}" style="display:${filesOpen?'flex':'none'}">
+        ${(v.files||[]).map(f=>`<div class="version-file-item"><span class="version-file-name"><span>${fileIcon(f.name)}</span><span class="version-file-label">${esc(f.name)}</span></span><a href="${esc(f.url)}" target="_blank" rel="noopener">download</a></div>`).join('')}
       </div>
     </div>`;
   }).join('');
@@ -2867,7 +2921,10 @@ function toggleVersionFiles(tag){
   const open=el.style.display==='none';
   el.style.display=open?'flex':'none';
   el.style.flexDirection='column';
-  if(btn) btn.textContent=btn.textContent.replace(open?'▸':'▾',open?'▾':'▸');
+  if(btn){
+    btn.classList.toggle('is-open',open);
+    btn.textContent=btn.textContent.replace(open?'▸':'▾',open?'▾':'▸');
+  }
 }
 
 let pubJobLookupTimer;
