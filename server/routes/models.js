@@ -15,7 +15,8 @@ module.exports = function createModelsRouter(ctx = {}) {
       const artifactMetrics = core.readJsonFileIfExists(require("path").join(row.path || "", "metrics.json"))
         || artifactMetadata.metrics
         || {};
-      return { ...row, artifact_metadata: artifactMetadata, artifact_metrics: artifactMetrics };
+      const source = row.source === "job" ? "trained" : row.source;
+      return { ...row, source, artifact_metadata: artifactMetadata, artifact_metrics: artifactMetrics };
     }));
   });
 

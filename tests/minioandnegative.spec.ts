@@ -157,10 +157,9 @@ test("minio A3: POST /api/datasets succeeds and inserts DB row when MinIO upload
 }, { timeout: SHORT });
 
 // ── A4. Forecast PNG endpoint returns 404, not 500, when MinIO is down ─────────
-// WHAT: GET /api/jobs/:id/forecast.png tries minioClient.getObject() first.
-//       When MinIO is unreachable that call rejects. The server catches it (_) and
-//       falls through to findForecastImage(). If no local file exists either,
-//       it returns 404. Assert it never returns 500.
+// WHAT: GET /api/jobs/:id/forecast.png now looks up the forecast artifact row
+//       first. When MinIO is unreachable and no artifact exists, it should
+//       return 404 rather than bubbling a 500.
 // WHY:  A 500 here causes the UI to show a broken image icon and logs an
 //       uncaught promise rejection on the client. 404 is the correct fallback.
 test("minio A4: forecast PNG endpoint returns 404 (not 500) when MinIO is down and no local file exists", async () => {
@@ -687,7 +686,16 @@ test("minio H3: forecast PNG is uploaded to MinIO outputs bucket after job compl
     `forecast.png not found in MinIO outputs/job_${jobId}/ — upload in child.on("close") may have failed`
   ).toBe(true);
 
-  // Cleanup
+  const artifactRes = await get(`/api/jobs/${jobId}/forecast-artifacts`);
+  expect(artifactRes.status).toBe(200);
+  const artifacts = (artifactRes.body as { artifacts?: Array<Record<string, unknown>> }).artifacts ?? [];
+  expect(artifacts.length).toBe(1);
+  expect(artifacts[0]).toMatchObject({
+    job_id: jobId,
+    storage_key: `job_${jobId}/forecast.png`,
+    artifact_kind: "forecast",
+  });
+
   await minioClient.removeObject(BUCKETS.outputs, `job_${jobId}/forecast.png`).catch(() => {});
 }, { timeout: JOB_CEIL + 15_000 });
 
@@ -722,6 +730,55 @@ test("minio H4: forecast PNG is served from MinIO after local file is cleaned up
 
   await minioClient.removeObject(BUCKETS.outputs, `job_${jobId}/forecast.png`).catch(() => {});
 }, { timeout: JOB_CEIL + 60_000 });
+
+// ── H4b. Stale model-directory forecast PNG is ignored ───────────────────────
+test("minio H4b: stale forecast.png in model directory is ignored when job output is empty", async () => {
+  const fs = require("fs");
+  const os = require("os");
+  const path = require("path");
+  const tempModelDir = fs.mkdtempSync(path.join(os.tmpdir(), "launcher_stale_forecast_"));
+
+  fs.writeFileSync(
+    path.join(tempModelDir, "model.json"),
+    JSON.stringify({
+      name: "stale_forecast_model",
+      model_type: "custom",
+      train_script: "train_wrapper.py",
+      run_script: "run_wrapper.py",
+      dataset_param: "--dataset",
+      model_param: "--model",
+    }),
+    "utf8"
+  );
+  fs.writeFileSync(path.join(tempModelDir, "run_wrapper.py"), "print('run ok')\n", "utf8");
+  fs.writeFileSync(path.join(tempModelDir, "train_wrapper.py"), "print('train ok')\n", "utf8");
+  fs.writeFileSync(path.join(tempModelDir, "forecast.png"), "stale", "utf8");
+
+  const startRes = await post("/api/run", {
+    modelPath: tempModelDir,
+    datasetId: DATASET_ID,
+  });
+  expect(startRes.status).toBe(202);
+  const { jobId } = startRes.body as Record<string, unknown>;
+
+  const job = await waitForJob(jobId as number);
+  expect(["done", "failed"]).toContain(job.status);
+  await new Promise(r => setTimeout(r, 3_000));
+
+  const artifactRes = await get(`/api/jobs/${jobId}/forecast-artifacts`);
+  expect(artifactRes.status).toBe(200);
+  expect((artifactRes.body as { artifacts?: Array<Record<string, unknown>> }).artifacts ?? []).toHaveLength(0);
+
+  const forecastRes = await get(`/api/jobs/${jobId}/forecast.png`);
+  expect(forecastRes.status).toBe(404);
+
+  const exists = await minioClient.statObject(BUCKETS.outputs, `job_${jobId}/forecast.png`)
+    .then(() => true)
+    .catch(() => false);
+  expect(exists).toBe(false);
+
+  fs.rmSync(tempModelDir, { recursive: true, force: true });
+}, { timeout: JOB_CEIL + 30_000 });
 
 // ── H5. Dataset file uploaded to MinIO on registration ────────────────────────
 // WHAT: Register a dataset with a real local file path, check MinIO directly.

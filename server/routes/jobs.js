@@ -141,7 +141,7 @@ module.exports = function createJobsRouter(ctx = {}) {
           name,
           modelDir,
           Date.now(),
-          "job",
+          "trained",
           job.type || "",
           parent?.id || null,
           parent?.name || job.model_name || "",
@@ -330,10 +330,39 @@ module.exports = function createJobsRouter(ctx = {}) {
   });
 
   router.post("/api/jobs/:id/forecast.png", express.raw({ type: "image/png", limit: "10mb" }), async (req, res) => {
-    const id = req.params.id;
+    const id = parseInt(req.params.id, 10);
     try {
+      const job = core.dbGet(`SELECT id, type, model_name, model_path, dataset FROM jobs WHERE id = ?`, [id]);
+      if (!job) return res.status(404).json({ error: "Not found" });
       const objectName = `job_${id}/forecast.png`;
-      await core.minioPutBuffer(core.BUCKETS.outputs, objectName, req.body);
+      const payload = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body || "");
+      await core.minioPutBuffer(core.BUCKETS.outputs, objectName, payload);
+      const sha256 = require("crypto").createHash("sha256").update(payload).digest("hex");
+      try {
+        core.insertForecastArtifact({
+          jobId: id,
+          jobType: job.type || "",
+          modelName: job.model_name || "",
+          modelPath: job.model_path || "",
+          datasetName: job.dataset || "",
+          artifactKind: "forecast",
+          sourceFilename: "forecast.png",
+          storageBucket: core.BUCKETS.outputs,
+          storageKey: objectName,
+          mimeType: "image/png",
+          sizeBytes: payload.length,
+          sha256,
+          createdAt: Date.now(),
+        });
+      } catch (e) {
+        try {
+          await core.getMinioClient().removeObject(core.BUCKETS.outputs, objectName);
+          console.warn(`[artifact] removed uploaded forecast object after DB insert failure for job ${id}`);
+        } catch (cleanupErr) {
+          console.warn(`[artifact] failed to remove uploaded forecast object after DB insert failure for job ${id}: ${cleanupErr.message}`);
+        }
+        throw e;
+      }
       res.json({ ok: true });
     } catch (err) {
       res.status(500).json({ error: err.message });
@@ -343,12 +372,35 @@ module.exports = function createJobsRouter(ctx = {}) {
   router.get("/api/jobs/:id/forecast.png", async (req, res) => {
     const id = parseInt(req.params.id);
     try {
-      const stream = await core.minioGetObject(core.BUCKETS.outputs, `job_${id}/forecast.png`);
-      res.setHeader("Content-Type", "image/png");
+      const artifact = core.getForecastArtifactForJob(id, "forecast");
+      if (!artifact) return res.status(404).json({ error: "Forecast image not found for this job" });
+      const stream = await core.minioGetObject(artifact.storage_bucket, artifact.storage_key);
+      res.setHeader("Content-Type", artifact.mime_type || "image/png");
       res.setHeader("Cache-Control", "no-store");
       return stream.pipe(res);
-    } catch (_) {}
-    return res.status(404).json({ error: "Forecast image not found for this job" });
+    } catch (_) {
+      return res.status(404).json({ error: "Forecast image not found for this job" });
+    }
+  });
+
+  router.get("/api/jobs/:id/forecast-artifacts", async (req, res) => {
+    const id = parseInt(req.params.id, 10);
+    const job = core.dbGet(`SELECT id FROM jobs WHERE id = ?`, [id]);
+    if (!job) return res.status(404).json({ error: "Not found" });
+    const artifacts = core.listForecastArtifactsForJob(id);
+    res.json({ artifacts });
+  });
+
+  router.get("/api/forecast-artifacts/latest", async (req, res) => {
+    const modelName = String(req.query.modelName || "").trim();
+    const datasetName = String(req.query.datasetName || "").trim();
+    const jobType = String(req.query.jobType || "").trim();
+    if (!modelName || !datasetName) {
+      return res.status(400).json({ error: "modelName and datasetName are required" });
+    }
+    const artifact = core.findLatestForecastArtifact(modelName, datasetName, jobType);
+    if (!artifact) return res.status(404).json({ error: "Forecast artifact not found" });
+    res.json({ artifact });
   });
 
   return router;

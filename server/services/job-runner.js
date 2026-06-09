@@ -1,5 +1,6 @@
 const fs = require("fs");
 const path = require("path");
+const crypto = require("crypto");
 const { spawn } = require("child_process");
 
 function createJobRunnerService(deps) {
@@ -8,6 +9,7 @@ function createJobRunnerService(deps) {
     dbGet,
     dbInsert,
     dbRun,
+    insertForecastArtifact,
     JOB_RUN_TIMEOUT,
     JOB_TRAIN_TIMEOUT,
     fmtMs,
@@ -35,6 +37,56 @@ function createJobRunnerService(deps) {
   function setSyncHandlers(handlers = {}) {
     if (typeof handlers.syncModelFromMinio === "function") syncModelFromMinio = handlers.syncModelFromMinio;
     if (typeof handlers.syncFinetunedModelFromMinio === "function") syncFinetunedModelFromMinio = handlers.syncFinetunedModelFromMinio;
+  }
+
+  function computeFileMetadata(filePath) {
+    const fileBuffer = fs.readFileSync(filePath);
+    return {
+      sizeBytes: fileBuffer.length,
+      sha256: crypto.createHash("sha256").update(fileBuffer).digest("hex"),
+    };
+  }
+
+  async function uploadAndRegisterForecastArtifact({
+    jobId,
+    jobType,
+    displayModelName,
+    modelPath,
+    datasetName,
+    sourceFile,
+  }) {
+    const storageKey = `job_${jobId}/forecast.png`;
+    const createdAt = Date.now();
+    const sourceFilename = path.basename(sourceFile);
+    const { sizeBytes, sha256 } = computeFileMetadata(sourceFile);
+
+    await minioUpload(BUCKETS.outputs, storageKey, sourceFile);
+    try {
+      const row = insertForecastArtifact({
+        jobId,
+        jobType,
+        modelName: displayModelName || "",
+        modelPath: modelPath || "",
+        datasetName: datasetName || "",
+        artifactKind: "forecast",
+        sourceFilename,
+        storageBucket: BUCKETS.outputs,
+        storageKey,
+        mimeType: "image/png",
+        sizeBytes,
+        sha256,
+        createdAt,
+      });
+      return row;
+    } catch (err) {
+      try {
+        const client = deps.getMinioClient ? deps.getMinioClient() : null;
+        if (client) await client.removeObject(BUCKETS.outputs, storageKey);
+      } catch (cleanupErr) {
+        console.warn(`[artifact] rollback cleanup failed for job ${jobId}: ${cleanupErr.message}`);
+      }
+      throw err;
+    }
   }
 
   async function promoteTrainedModel(jobId, datasetName, modelPath, cwd, logText, startedAt, launcherModelName) {
@@ -217,15 +269,31 @@ function createJobRunnerService(deps) {
           }
         }
 
-        const jobRow = dbGet(`SELECT model_path FROM jobs WHERE id = ?`, [jobId]);
-        const forecastFile = findForecastImage(jobId, jobRow?.model_path, startedAt, type);
+        const forecastFile = findForecastImage(jobId, meta.modelPath, startedAt, type);
         if (forecastFile) {
           try {
-            await minioUpload(BUCKETS.outputs, `job_${jobId}/forecast.png`, forecastFile);
-            console.log(`[minio] forecast uploaded for job ${jobId}`);
+            const forecastArtifact = await uploadAndRegisterForecastArtifact({
+              jobId,
+              jobType: type,
+              displayModelName,
+              modelPath: meta.modelPath || "",
+              datasetName: meta.dataset || "",
+              sourceFile: forecastFile,
+            });
+            if (forecastArtifact) {
+              console.log(
+                `[artifact] forecast recorded for job ${jobId}: ` +
+                `key=${forecastArtifact.storage_key} source=${forecastArtifact.source_filename} ` +
+                `bytes=${forecastArtifact.size_bytes ?? 0} sha256=${String(forecastArtifact.sha256 || "").slice(0, 12)}...`
+              );
+            } else {
+              console.log(`[artifact] no per-job artifact was produced for job ${jobId}`);
+            }
           } catch (e) {
-            console.error(`[minio] forecast upload failed for job ${jobId}:`, e.message);
+            console.error(`[artifact] forecast upload/register failed for job ${jobId}:`, e.message);
           }
+        } else {
+          console.log(`[artifact] no per-job artifact was produced for job ${jobId}`);
         }
       } else if (code !== null) {
         const reason = `Exited with code ${code}`;
@@ -274,6 +342,7 @@ function createJobRunnerService(deps) {
     const preferredNames = type === "train"
       ? ["forecast.png", "forecast_inference.png"]
       : ["forecast_inference.png", "forecast.png"];
+    const freshForecastCandidates = [];
 
     if (fs.existsSync(outDir)) {
       const files = fs.readdirSync(outDir);
@@ -282,38 +351,37 @@ function createJobRunnerService(deps) {
         const explicit = path.join(outDir, name);
         if (fs.existsSync(explicit)) return explicit;
       }
-      const pngs = files.filter((f) => f.toLowerCase().endsWith(".png"));
-      if (pngs.length) return path.join(outDir, pngs[0]);
     }
 
-    if (modelPath) {
-      const candidates = type === "train"
-        ? [
-            path.join(modelPath, "forecast.png"),
-            path.join(modelPath, "forecast_inference.png"),
-            path.join(modelPath, "outputs", "forecast.png"),
-            path.join(modelPath, "outputs", "forecast_inference.png"),
-            path.join(modelPath, `forecast_${jobId}.png`),
-          ]
-        : [
-            path.join(modelPath, "forecast_inference.png"),
-            path.join(modelPath, "forecast.png"),
-            path.join(modelPath, "outputs", "forecast_inference.png"),
-            path.join(modelPath, "outputs", "forecast.png"),
-            path.join(modelPath, `forecast_${jobId}.png`),
-          ];
-      console.log(`[forecast] checking modelPath candidates:`, candidates.map((c) => `${c} → ${fs.existsSync(c)}`));
-      for (const candidate of candidates) {
-        if (fs.existsSync(candidate)) {
-          try {
-            const st = fs.statSync(candidate);
-            if (!startedAt || st.mtimeMs >= startedAt - 60000) return candidate;
-          } catch (_) {}
-        }
+    const resolvedModelPath = String(modelPath || "").trim();
+    if (resolvedModelPath && fs.existsSync(resolvedModelPath)) {
+      const stat = fs.statSync(resolvedModelPath);
+      if (stat.isFile()) {
+        freshForecastCandidates.push(path.dirname(resolvedModelPath));
+      } else if (stat.isDirectory()) {
+        freshForecastCandidates.push(
+          resolvedModelPath,
+          path.join(resolvedModelPath, "artifact"),
+          path.join(resolvedModelPath, "artifacts"),
+          path.join(resolvedModelPath, "job_artifacts"),
+        );
       }
     }
 
-    console.warn(`[forecast] no PNG found for job ${jobId}`);
+    for (const candidateDir of freshForecastCandidates) {
+      if (!candidateDir || !fs.existsSync(candidateDir) || !fs.statSync(candidateDir).isDirectory()) continue;
+      for (const name of preferredNames) {
+        const explicit = path.join(candidateDir, name);
+        if (!fs.existsSync(explicit)) continue;
+        try {
+          const stat = fs.statSync(explicit);
+          if (Number.isFinite(startedAt) && stat.mtimeMs < startedAt) continue;
+          console.log(`[forecast] using fresh fallback forecast from ${explicit} (mtime=${stat.mtimeMs}, startedAt=${startedAt})`);
+          return explicit;
+        } catch (_) {}
+      }
+    }
+    console.warn(`[forecast] no per-job forecast PNG found for job ${jobId}`);
     return null;
   }
 

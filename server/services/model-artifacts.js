@@ -453,9 +453,17 @@ function validateModelArtifactDir(modelDir) {
   if (!fs.statSync(resolved).isDirectory()) {
     throw new Error(`Selected model artifact folder must be a directory: ${resolved}`);
   }
-  const modelPath = path.join(resolved, "model.joblib");
-  if (!fs.existsSync(modelPath)) {
-    throw new Error(`Selected model artifact is missing model.joblib: ${modelPath}`);
+  const candidates = [
+    path.join(resolved, "model.joblib"),
+    path.join(resolved, "model_bundle.joblib"),
+    path.join(resolved, "model.json"),
+    path.join(resolved, "config.json"),
+  ];
+  const modelPath = candidates.find((candidate) => fs.existsSync(candidate));
+  if (!modelPath) {
+    throw new Error(
+      `Selected model artifact is missing a recognized model file: ${candidates.join(", ")}`
+    );
   }
   return { artifactDir: resolved, modelPath };
 }

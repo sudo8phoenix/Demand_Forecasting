@@ -254,6 +254,7 @@ def main() -> None:
 
     try:
         df = pd.read_csv(output)
+        columns = list(df.columns)
         pred_col = next((col for col in ["prediction", "sales", "target"] if col in df.columns), None)
         if pred_col:
             actual_col = next((col for col in ["target", "sales", "units_sold", "actual"] if col in df.columns and col != pred_col), None)
@@ -266,8 +267,16 @@ def main() -> None:
                 actual_col=actual_col,
             )
             print(f"[run] Forecast plot saved to: {plot_path}")
+        else:
+            print(f"[run] Warning: no forecast plot generated at {output}")
+            print(f"[run] CSV columns: {columns}")
+            print("[run] Reason: no prediction column found in predictions.csv")
     except Exception as e:
-        print(f"[run] Warning: Could not generate forecast_inference.png: {e}")
+        print(f"[run] Warning: Could not generate forecast_inference.png at {output}: {e}")
+        try:
+            print(f"[run] CSV columns: {list(df.columns)}")
+        except Exception:
+            print("[run] CSV columns: unavailable")
 
 
 if __name__ == "__main__":

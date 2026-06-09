@@ -2,6 +2,7 @@ const express    = require("express");
 const { spawn, exec, spawnSync } = require("child_process");
 const path       = require("path");
 const fs         = require("fs");
+const crypto     = require("crypto");
 const multer     = require("multer");
 require("dotenv").config();
 const archiver = require("archiver");
@@ -482,6 +483,15 @@ async function minioGetString(bucket, objectName) {
 async function minioGetObject(bucket, objectName) {
   return minioClient.getObject(bucket, objectName);
 }
+async function minioObjectSha256(bucket, objectName) {
+  const stream = await minioGetObject(bucket, objectName);
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash("sha256");
+    stream.on("data", chunk => hash.update(chunk));
+    stream.on("end", () => resolve(hash.digest("hex")));
+    stream.on("error", reject);
+  });
+}
 async function minioListObjects(bucket, prefix) {
   return new Promise((resolve, reject) => {
     const items = [];
@@ -490,6 +500,84 @@ async function minioListObjects(bucket, prefix) {
     stream.on("end",  () => resolve(items));
     stream.on("error", reject);
   });
+}
+
+async function reconcileForecastArtifacts() {
+  const objects = await minioListObjects(BUCKETS.outputs, "job_");
+  const forecastObjects = objects.filter((obj) => /^job_\d+\/forecast\.png$/i.test(obj.name || ""));
+  let repaired = 0;
+  let removed = 0;
+
+  for (const obj of forecastObjects) {
+    const match = String(obj.name || "").match(/^job_(\d+)\/forecast\.png$/i);
+    if (!match) continue;
+    const jobId = parseInt(match[1], 10);
+    if (!Number.isFinite(jobId)) continue;
+
+    const existing = dbGet(`SELECT id FROM forecast_artifacts WHERE job_id = ? AND artifact_kind = ?`, [jobId, "forecast"]);
+    if (existing) continue;
+
+    const job = dbGet(`SELECT id, type, model_name, model_path, dataset, status FROM jobs WHERE id = ?`, [jobId]);
+    if (!job) {
+      try {
+        await minioClient.removeObject(BUCKETS.outputs, obj.name);
+        removed += 1;
+        console.warn(`[artifact] removed orphan forecast object without job row: ${obj.name}`);
+      } catch (e) {
+        console.warn(`[artifact] could not remove orphan forecast object ${obj.name}: ${e.message}`);
+      }
+      continue;
+    }
+
+    let sha256 = "";
+    try {
+      sha256 = await minioObjectSha256(BUCKETS.outputs, obj.name);
+    } catch (e) {
+      console.warn(`[artifact] could not hash ${obj.name} during reconciliation: ${e.message}`);
+    }
+
+    dbRun(
+      `INSERT OR REPLACE INTO forecast_artifacts
+        (job_id, job_type, model_name, model_path, dataset_name, artifact_kind,
+         source_filename, storage_bucket, storage_key, mime_type, size_bytes, sha256, created_at)
+       VALUES (?, ?, ?, ?, ?, 'forecast', ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        jobId,
+        job.type || "",
+        job.model_name || "",
+        job.model_path || "",
+        job.dataset || "",
+        path.basename(obj.name),
+        BUCKETS.outputs,
+        obj.name,
+        "image/png",
+        Number.isFinite(obj.size) ? obj.size : null,
+        sha256,
+        Date.now(),
+      ]
+    );
+    repaired += 1;
+    console.warn(`[artifact] repaired missing forecast artifact row for job ${jobId} from ${obj.name} (job status=${job.status || "unknown"})`);
+  }
+
+  if (repaired || removed) {
+    console.log(`[artifact] reconciliation complete: repaired=${repaired} removed=${removed}`);
+  }
+  return { repaired, removed };
+}
+
+function markOrphanedRunningJobsFailed() {
+  const orphans = dbAll(`SELECT id FROM jobs WHERE status='running'`);
+  if (orphans.length) {
+    console.log(`[db] marking ${orphans.length} orphaned job(s) as failed`);
+    dbRun(`UPDATE jobs SET status='failed', fail_reason='server restarted', ended_at=?, duration_ms=0 WHERE status='running'`, [Date.now()]);
+  }
+  return orphans.length;
+}
+
+async function recoverStartupState() {
+  markOrphanedRunningJobsFailed();
+  try { await reconcileForecastArtifacts(); } catch (e) { console.warn(`[artifact] reconciliation skipped: ${e.message}`); }
 }
 
 // ── Scheduler wrappers ──────────────────────────────────────────────────────────
@@ -575,6 +663,25 @@ async function initDb() {
     promoted_at  INTEGER NOT NULL,
     UNIQUE(model_name, dataset_name)
   )`);
+  db.run(`CREATE TABLE IF NOT EXISTS forecast_artifacts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id INTEGER NOT NULL,
+    job_type TEXT NOT NULL,
+    model_name TEXT NOT NULL DEFAULT '',
+    model_path TEXT NOT NULL DEFAULT '',
+    dataset_name TEXT NOT NULL DEFAULT '',
+    artifact_kind TEXT NOT NULL DEFAULT 'forecast',
+    source_filename TEXT NOT NULL,
+    storage_bucket TEXT NOT NULL,
+    storage_key TEXT NOT NULL,
+    mime_type TEXT NOT NULL DEFAULT 'image/png',
+    size_bytes INTEGER,
+    sha256 TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    UNIQUE(job_id, artifact_kind)
+  )`);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_forecast_artifacts_job ON forecast_artifacts(job_id)`);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_forecast_artifacts_latest ON forecast_artifacts(model_name, dataset_name, job_type, created_at DESC)`);
   // ── models table schema migrations ─────────────────────────────────────────
   try { db.run(`ALTER TABLE models ADD COLUMN source           TEXT NOT NULL DEFAULT 'uploaded'`); } catch (_) {}
   try { db.run(`ALTER TABLE models ADD COLUMN source_kind      TEXT NOT NULL DEFAULT ''`);          } catch (_) {}
@@ -612,6 +719,58 @@ function dbAll(sql, params = []) {
   const rows = [];
   while (stmt.step()) rows.push(stmt.getAsObject());
   stmt.free(); return rows;
+}
+function insertForecastArtifact(row) {
+  const createdAt = Number.isFinite(row?.createdAt) ? row.createdAt : Date.now();
+  const artifactKind = row?.artifactKind || "forecast";
+  dbRun(
+    `INSERT OR REPLACE INTO forecast_artifacts
+      (job_id, job_type, model_name, model_path, dataset_name, artifact_kind,
+       source_filename, storage_bucket, storage_key, mime_type, size_bytes, sha256, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      row?.jobId,
+      row?.jobType || "",
+      row?.modelName || "",
+      row?.modelPath || "",
+      row?.datasetName || "",
+      artifactKind,
+      row?.sourceFilename || "",
+      row?.storageBucket || "",
+      row?.storageKey || "",
+      row?.mimeType || "image/png",
+      row?.sizeBytes ?? null,
+      row?.sha256 || "",
+      createdAt,
+    ]
+  );
+  return dbGet(
+    `SELECT * FROM forecast_artifacts WHERE job_id = ? AND artifact_kind = ?`,
+    [row?.jobId, artifactKind]
+  );
+}
+function listForecastArtifactsForJob(jobId) {
+  return dbAll(
+    `SELECT * FROM forecast_artifacts WHERE job_id = ? ORDER BY created_at DESC, id DESC`,
+    [jobId]
+  );
+}
+function findLatestForecastArtifact(modelName, datasetName, jobType = "") {
+  if (!modelName || !datasetName) return null;
+  const params = [modelName, datasetName];
+  let sql = `SELECT * FROM forecast_artifacts WHERE model_name = ? AND dataset_name = ?`;
+  if (jobType) {
+    sql += ` AND job_type = ?`;
+    params.push(jobType);
+  }
+  sql += ` ORDER BY created_at DESC, id DESC LIMIT 1`;
+  return dbGet(sql, params);
+}
+function getForecastArtifactForJob(jobId, artifactKind = "forecast") {
+  return dbGet(
+    `SELECT * FROM forecast_artifacts WHERE job_id = ? AND artifact_kind = ?`,
+    [jobId, artifactKind]
+  );
 }
 
 function candidateModelPathsForRow(row) { return modelRegistryService.candidateModelPathsForRow(row); }
@@ -718,8 +877,10 @@ jobRunnerService = createJobRunnerService({
   dbGet,
   dbInsert,
   dbRun,
+  insertForecastArtifact,
   fmtMs,
   jobOutputDir,
+  getMinioClient: () => minioClient,
   logBuffers,
   logPath,
   minioGetString,
@@ -772,11 +933,7 @@ jobRunnerService.setSyncHandlers({
 async function boot() {
   await initDb();
   try { discoverLocalModels(); } catch (e) { console.warn(`[models] initial discovery failed: ${e.message}`); }
-  const orphans = dbAll(`SELECT id FROM jobs WHERE status='running'`);
-  if (orphans.length) {
-    console.log(`[db] marking ${orphans.length} orphaned job(s) as failed`);
-    dbRun(`UPDATE jobs SET status='failed', fail_reason='server restarted', ended_at=?, duration_ms=0 WHERE status='running'`, [Date.now()]);
-  }
+  await recoverStartupState();
   seedHardcodedDags();
   initScheduler();
   return app.listen(PORT, "0.0.0.0", () => console.log(`AI Launcher → http://localhost:${PORT}`));
@@ -858,8 +1015,17 @@ module.exports = {
   minioGetString,
   minioGetObject,
   minioListObjects,
+  minioObjectSha256,
+  reconcileForecastArtifacts,
+  markOrphanedRunningJobsFailed,
+  recoverStartupState,
+  insertForecastArtifact,
+  listForecastArtifactsForJob,
+  findLatestForecastArtifact,
+  getForecastArtifactForJob,
   normalizeDatasetPathForJob,
   normalizeUploadedModelArtifact,
+  initDb,
   readJsonFileIfExists,
   recordAccuracy,
   resolveAccuracyDisplayRow,
