@@ -86,7 +86,11 @@ def _run_m5(command: str, **ctx) -> None:
             
             def _resolve_launcher_job_id() -> int | None:
                 try:
-                    jobs_resp = requests.get(f"{LAUNCHER_URL}/api/jobs", timeout=10)
+                    jobs_resp = requests.get(
+                        f"{LAUNCHER_URL}/api/jobs",
+                        params={"limit": 20, "page": 1},
+                        timeout=10,
+                    )
                     jobs_resp.raise_for_status()
                     jobs_list = jobs_resp.json().get("jobs", [])
                 except Exception as exc:

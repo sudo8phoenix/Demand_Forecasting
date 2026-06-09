@@ -162,6 +162,16 @@ test("minio H3: forecast PNG is uploaded to MinIO outputs bucket after job compl
     `forecast.png not found in MinIO outputs/job_${jobId}/ — upload in child.on("close") may have failed`
   ).toBe(true);
 
+  const artifactRes = await get(`/api/jobs/${jobId}/forecast-artifacts`);
+  expect(artifactRes.status).toBe(200);
+  const artifacts = (artifactRes.body as { artifacts?: Array<Record<string, unknown>> }).artifacts ?? [];
+  expect(artifacts.length).toBe(1);
+  expect(artifacts[0]).toMatchObject({
+    job_id: jobId,
+    storage_key: `job_${jobId}/forecast.png`,
+    artifact_kind: "forecast",
+  });
+
   await minioClient.removeObject(BUCKETS.outputs, `job_${jobId}/forecast.png`).catch(() => {});
 }, { timeout: JOB_CEIL + 15_000 });
 

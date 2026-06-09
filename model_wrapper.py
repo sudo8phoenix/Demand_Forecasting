@@ -170,6 +170,7 @@ def write_validation_forecast_plot(
     target_col: str,
     date_col: str | None = None,
 ) -> None:
+    available_columns = list(validation_predictions.columns)
     try:
         import matplotlib
         matplotlib.use("Agg")
@@ -197,7 +198,8 @@ def write_validation_forecast_plot(
         plt.close()
         print(f"[train] Forecast plot saved to: {plot_path}")
     except Exception as e:
-        print(f"[train] Warning: Could not generate forecast plot: {e}")
+        print(f"[train] Warning: Could not generate forecast plot in {output_dir}: {e}")
+        print(f"[train] validation_predictions columns: {available_columns}")
 
 
 def parse_args() -> argparse.Namespace:

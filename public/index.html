@@ -1593,11 +1593,18 @@ async function addDataset(){
 async function deleteDataset(id){ await fetch(`${BACKEND}/api/datasets/${id}`,{method:"DELETE"}); loadDatasets(); }
 
 // ── model dropdown ────────────────────────────────────────────────────────────
+function isTrainedModel(model){
+  const source = String(model?.source || "uploaded").toLowerCase();
+  return source === "trained" || source === "job";
+}
+
 async function populateModelDropdown(){
   const models=await fetch(`${BACKEND}/api/models`).then(r=>r.json());
   modelsCache=models;
   const source = document.getElementById("model-source-sel")?.value || "uploaded";
-  let filtered = modelsCache.filter(m => (m.source || "uploaded") === source);
+  let filtered = source === "trained"
+    ? modelsCache.filter(isTrainedModel)
+    : modelsCache.filter(m => String(m?.source || "uploaded") === source);
   if (source === "trained") {
     modelSel.setItems(filtered.map(m=>{
       const meta=[m.dataset_name,m.source_kind||m.source].filter(Boolean).join(" • ");
@@ -1655,7 +1662,6 @@ window.onModelSourceChange = async function() {
     datasetsCache=datasets;
     
     if(datasetsCache && datasetsCache.length){
-      datasetSel.setValue("");
       datasetSel.setItems(datasetsCache.map(d=>({value:d.id,label:d.name})),"— select dataset —");
       datasetSel.setDisabled(false);
     } else {
@@ -1785,7 +1791,6 @@ async function onModelSelected(v){
   document.getElementById("model-hint").className="path-hint";
   resetRequirements();
   modelSel.setValid(false);
-  datasetSel.setValue("");
   datasetSel.setItems([],"— select model first —");
   datasetSel.setDisabled(true);
   syncButtons();
@@ -1800,7 +1805,10 @@ async function onModelSelected(v){
   }
   const datasets=await fetch(`${BACKEND}/api/datasets`).then(r=>r.json());
   datasetsCache=datasets;
-  if(datasets.length){datasetSel.setItems(datasets.map(d=>({value:d.id,label:d.name})),"— select dataset —");datasetSel.setDisabled(false)}
+  if(datasets.length){
+    datasetSel.setItems(datasets.map(d=>({value:d.id,label:d.name})),"— select dataset —");
+    datasetSel.setDisabled(false);
+  }
   else{datasetSel.setItems([],"— no datasets —");datasetSel.setDisabled(true)}
   refreshRequirements();
   syncButtons();

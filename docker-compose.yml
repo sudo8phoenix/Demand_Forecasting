@@ -63,6 +63,7 @@ services:
       - ./airflow-launcher/dags:/app/dags
       - ./models:/app/models
       - ./datasets:/app/datasets
+      - ./m5_runs:/app/m5_runs
       - launcher-db:/app/data
     depends_on:
       minio:

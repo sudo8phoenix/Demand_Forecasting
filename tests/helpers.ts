@@ -38,6 +38,17 @@ export const post = (path: string, body: unknown)      => api('POST',   path, bo
 export const del  = (path: string)                     => api('DELETE', path);
 export const patch = (path: string, body: unknown)     => api('PATCH',  path, body);
 
+export async function uploadForecastArtifact(jobId: number, bytes: Buffer) {
+  const res = await fetch(`${BASE}/api/jobs/${jobId}/forecast.png`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'image/png' },
+    body: bytes,
+  });
+  let body: unknown = null;
+  try { body = await res.json(); } catch {}
+  return { status: res.status, body };
+}
+
 // ── Mock HTTP server (Airflow + MinIO stand-in) ───────────────────────────────
 
 type Handler = (

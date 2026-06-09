@@ -20,6 +20,10 @@ import { test, expect } from '@playwright/test';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { spawnSync } from 'child_process';
+const core = require("../server/core");
+const { validateModelArtifactDir } = require("../server/services/model-artifacts");
+const crypto = require("crypto");
 import {
   api, get, post, del, patch,
   seedDataset, cleanupDataset, cleanupModel, cleanupSchedule,
@@ -63,6 +67,87 @@ print("ok")
   fs.writeFileSync(path.join(dir, 'run_wrapper.py'), script);
   return dir;
 }
+
+function runNodeScript(script: string, extraEnv: Record<string, string> = {}) {
+  const result = spawnSync(process.execPath, ["-e", script], {
+    cwd: path.join(__dirname, ".."),
+    env: { ...process.env, ...extraEnv },
+    encoding: "utf8",
+    maxBuffer: 10 * 1024 * 1024,
+  });
+  if (result.status !== 0) {
+    throw new Error(
+      `node script failed (${result.status}): ${result.stderr || result.stdout || "no output"}`
+    );
+  }
+  const stdout = (result.stdout || "").trim();
+  if (!stdout) return "";
+  const lines = stdout.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  return lines[lines.length - 1] || "";
+}
+
+test.describe('M5 artifact loading', () => {
+  test('load_artifact_bundle accepts both artifact directories and direct model.joblib paths', async () => {
+    const script = `
+      (async () => {
+        const { spawnSync } = require("child_process");
+        const pythonScript = String.raw\`
+import json
+import os
+import tempfile
+from pathlib import Path
+
+import joblib
+
+from m5_etl import load_artifact_bundle
+
+
+class DummyModel:
+    def predict(self, rows):
+        return [0 for _ in rows]
+
+
+root = Path(tempfile.mkdtemp(prefix="m5_artifact_loader_"))
+artifact_dir = root / "artifact"
+artifact_dir.mkdir(parents=True, exist_ok=True)
+(artifact_dir / "metadata.json").write_text(json.dumps({"artifact_dir": str(artifact_dir)}), encoding="utf-8")
+(artifact_dir / "model_metadata.json").write_text(json.dumps({"note": "sidecar"}), encoding="utf-8")
+joblib.dump({"model": DummyModel(), "feature_list": ["a"], "metadata": {"source": "dir"}}, artifact_dir / "model.joblib")
+
+from_dir = load_artifact_bundle(artifact_dir)
+from_file = load_artifact_bundle(artifact_dir / "model.joblib")
+resolved_artifact_dir = artifact_dir.resolve()
+resolved_model_path = (artifact_dir / "model.joblib").resolve()
+
+assert from_dir[0] == resolved_artifact_dir
+assert from_dir[1] == resolved_model_path
+assert from_file[0] == resolved_artifact_dir
+assert from_file[1] == resolved_model_path
+assert callable(from_file[4].predict)
+
+print("ok")
+        \`;
+        const result = spawnSync("python3", ["-c", pythonScript], {
+          cwd: process.cwd(),
+          encoding: "utf8",
+          maxBuffer: 10 * 1024 * 1024,
+        });
+        if (result.status !== 0) {
+          process.stdout.write(result.stdout || "");
+          process.stderr.write(result.stderr || "");
+          process.exit(typeof result.status === "number" ? result.status : 1);
+        }
+        process.stdout.write(result.stdout || "");
+        process.exit(0);
+      })().catch((err) => {
+        console.error(err);
+        process.exit(1);
+      });
+    `;
+    const output = runNodeScript(script);
+    expect(output).toBe('ok');
+  });
+});
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Health / static
@@ -200,6 +285,12 @@ test.describe('Models', () => {
     expect(b.id).toBeDefined();
     expect(b.name).toBe(name);
     seededId = b.id as number;
+  });
+
+  test('validateModelArtifactDir accepts JSON-backed model folders', async () => {
+    const artifact = validateModelArtifactDir(tempModelDir);
+    expect(artifact.artifactDir).toBe(path.resolve(tempModelDir));
+    expect(path.basename(artifact.modelPath)).toBe('model.json');
   });
 
   test('POST /api/models rejects missing name', async () => {
@@ -523,6 +614,226 @@ test.describe('Accuracy', () => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Forecast artifacts
+// ─────────────────────────────────────────────────────────────────────────────
+
+test.describe('Forecast artifacts', () => {
+  test('findForecastImage prefers per-job output and ignores model-path PNGs', async () => {
+    const jobId = 987654;
+    const outDir = core.jobOutputDir(jobId);
+    const modelDir = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher_forecast_model_'));
+
+    fs.rmSync(outDir, { recursive: true, force: true });
+    fs.mkdirSync(outDir, { recursive: true });
+    fs.writeFileSync(path.join(outDir, 'forecast_inference.png'), 'job-output');
+    fs.writeFileSync(path.join(modelDir, 'forecast.png'), 'model-path');
+
+    const found = core.findForecastImage(jobId, modelDir, Date.now(), 'run');
+    expect(found).toBe(path.join(outDir, 'forecast_inference.png'));
+
+    fs.unlinkSync(path.join(outDir, 'forecast_inference.png'));
+    const stale = core.findForecastImage(jobId, modelDir, Date.now(), 'run');
+    expect(stale).toBeNull();
+
+    fs.rmSync(outDir, { recursive: true, force: true });
+    fs.rmSync(modelDir, { recursive: true, force: true });
+  });
+
+  test('findForecastImage falls back to a fresh model-directory PNG for retrained models', async () => {
+    const jobId = 987655;
+    const outDir = core.jobOutputDir(jobId);
+    const modelDir = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher_fresh_forecast_'));
+    const startedAt = Date.now();
+
+    fs.rmSync(outDir, { recursive: true, force: true });
+    fs.mkdirSync(outDir, { recursive: true });
+    fs.writeFileSync(path.join(modelDir, 'forecast.png'), 'fresh', 'utf8');
+
+    const found = core.findForecastImage(jobId, modelDir, startedAt, 'train');
+    expect(found).toBe(path.join(modelDir, 'forecast.png'));
+
+    fs.rmSync(outDir, { recursive: true, force: true });
+    fs.rmSync(modelDir, { recursive: true, force: true });
+  });
+
+  test('GET /api/forecast-artifacts/latest returns the newest artifact for a model/dataset', async () => {
+    const tempDbDir = fs.mkdtempSync(path.join(os.tmpdir(), "launcher_latest_db_"));
+    const tempDbPath = path.join(tempDbDir, "test.db");
+    const datasetName = `forecast_dataset_${Date.now()}`;
+    const modelName = "temporary_model";
+    const firstJobId = Number(`${Date.now()}1`);
+    const secondJobId = firstJobId + 1;
+    const tinyPng = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=",
+      "base64"
+    );
+    const firstHash = crypto.createHash("sha256").update(tinyPng).digest("hex");
+    const secondHash = crypto.createHash("sha256").update(Buffer.concat([tinyPng, Buffer.from("2")])).digest("hex");
+    const script = `
+      (async () => {
+        process.env.DB_PATH = ${JSON.stringify(tempDbPath)};
+        const core = require("./server/core");
+        await core.initDb();
+        core.insertForecastArtifact({
+          jobId: ${firstJobId},
+          jobType: "run",
+          modelName: ${JSON.stringify(modelName)},
+          modelPath: "/tmp/model-a",
+          datasetName: ${JSON.stringify(datasetName)},
+          artifactKind: "forecast",
+          sourceFilename: "forecast.png",
+          storageBucket: core.BUCKETS.outputs,
+          storageKey: "job_${firstJobId}/forecast.png",
+          mimeType: "image/png",
+          sizeBytes: ${tinyPng.length},
+          sha256: ${JSON.stringify(firstHash)},
+          createdAt: Date.now() - 1000,
+        });
+        core.insertForecastArtifact({
+          jobId: ${secondJobId},
+          jobType: "run",
+          modelName: ${JSON.stringify(modelName)},
+          modelPath: "/tmp/model-b",
+          datasetName: ${JSON.stringify(datasetName)},
+          artifactKind: "forecast",
+          sourceFilename: "forecast.png",
+          storageBucket: core.BUCKETS.outputs,
+          storageKey: "job_${secondJobId}/forecast.png",
+          mimeType: "image/png",
+          sizeBytes: ${tinyPng.length + 1},
+          sha256: ${JSON.stringify(secondHash)},
+          createdAt: Date.now(),
+        });
+        const artifact = core.findLatestForecastArtifact(${JSON.stringify(modelName)}, ${JSON.stringify(datasetName)}, "run");
+        console.log(JSON.stringify({ artifact }));
+        process.exit(0);
+      })().catch((err) => {
+        console.error(err);
+        process.exit(1);
+      });
+    `;
+    const output = runNodeScript(script, { DB_PATH: tempDbPath });
+    const result = JSON.parse(output) as { artifact: Record<string, unknown> | null };
+    expect(result.artifact).toMatchObject({
+      job_id: secondJobId,
+      job_type: 'run',
+      storage_key: `job_${secondJobId}/forecast.png`,
+      sha256: secondHash,
+    });
+  });
+});
+
+test.describe('Forecast artifact recovery', () => {
+  test('boot recovery repairs missing rows, hashes objects, and clears orphaned outputs', async () => {
+    const tempDbDir = fs.mkdtempSync(path.join(os.tmpdir(), "launcher_recovery_db_"));
+    const tempDbPath = path.join(tempDbDir, "test.db");
+    const validPayload = Buffer.from("forecast payload for recovery");
+    const orphanPayload = Buffer.from("orphan forecast payload");
+    const validJobId = Number(`${Date.now()}1`);
+    const orphanJobId = validJobId + 1000;
+    const validObject = `job_${validJobId}/forecast.png`;
+    const orphanObject = `job_${orphanJobId}/forecast.png`;
+    const expectedHash = crypto.createHash("sha256").update(validPayload).digest("hex");
+    const script = `
+      (async () => {
+        const { Readable } = require("stream");
+        const fs = require("fs");
+        const path = require("path");
+        process.env.DB_PATH = ${JSON.stringify(tempDbPath)};
+        const core = require("./server/core");
+        const key = (bucket, objectName) => bucket + "/" + objectName;
+        const payloads = new Map([
+          [key(core.BUCKETS.outputs, ${JSON.stringify(validObject)}), Buffer.from(${JSON.stringify(validPayload.toString("base64"))}, "base64")],
+          [key(core.BUCKETS.outputs, ${JSON.stringify(orphanObject)}), Buffer.from(${JSON.stringify(orphanPayload.toString("base64"))}, "base64")],
+        ]);
+        const fakeMinio = {
+          listObjects(bucket, prefix) {
+            const objects = Array.from(payloads.entries())
+              .filter(([objectKey]) => objectKey.startsWith(bucket + "/") && objectKey.slice(bucket.length + 1).startsWith(prefix))
+              .map(([objectKey, data]) => ({
+                name: objectKey.slice(bucket.length + 1),
+                size: data.length,
+              }));
+            return Readable.from(objects, { objectMode: true });
+          },
+          getObject(bucket, objectName) {
+            const data = payloads.get(key(bucket, objectName));
+            if (!data) throw new Error("missing object: " + bucket + "/" + objectName);
+            return Readable.from([data]);
+          },
+          removeObject(bucket, objectName) {
+            payloads.delete(key(bucket, objectName));
+            return Promise.resolve();
+          },
+          putObject(bucket, objectName, data) {
+            payloads.set(key(bucket, objectName), Buffer.isBuffer(data) ? data : Buffer.from(data));
+            return Promise.resolve({ etag: "fake" });
+          },
+          fPutObject(bucket, objectName, filePath) {
+            payloads.set(key(bucket, objectName), fs.readFileSync(filePath));
+            return Promise.resolve({ etag: "fake" });
+          },
+          fGetObject(bucket, objectName, destPath) {
+            const data = payloads.get(key(bucket, objectName));
+            if (!data) return Promise.reject(new Error("missing object: " + bucket + "/" + objectName));
+            fs.mkdirSync(path.dirname(destPath), { recursive: true });
+            fs.writeFileSync(destPath, data);
+            return Promise.resolve();
+          },
+        };
+        core.__setMinioClientForTests(fakeMinio);
+        await core.initDb();
+        core.dbRun(
+          "INSERT INTO jobs (id, type, model_name, model_path, dataset, extra_args, status, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+          [${validJobId}, "run", "temporary_model", "/tmp/model", "recovery_dataset", "", "running", Date.now()]
+        );
+        await core.recoverStartupState();
+        const artifact = core.dbGet(
+          "SELECT * FROM forecast_artifacts WHERE job_id = ? AND artifact_kind = ?",
+          [${validJobId}, "forecast"]
+        );
+        const job = core.dbGet("SELECT status, fail_reason FROM jobs WHERE id = ?", [${validJobId}]);
+        const orphanArtifact = core.dbGet("SELECT * FROM forecast_artifacts WHERE storage_key = ?", [${JSON.stringify(orphanObject)}]);
+        console.log(JSON.stringify({
+          artifact,
+          job,
+          orphanRemoved: !orphanArtifact,
+          storedHash: artifact?.sha256 || "",
+          remainingObjects: Array.from(payloads.keys()),
+        }));
+        process.exit(0);
+      })().catch((err) => {
+        console.error(err);
+        process.exit(1);
+      });
+    `;
+    const output = runNodeScript(script, { DB_PATH: tempDbPath });
+    const result = JSON.parse(output) as {
+      artifact: Record<string, unknown> | null;
+      job: Record<string, unknown>;
+      orphanRemoved: boolean;
+      storedHash: string;
+      remainingObjects: string[];
+    };
+
+    expect(result.artifact).toBeTruthy();
+    expect(result.artifact).toMatchObject({
+      job_id: validJobId,
+      job_type: "run",
+      model_name: "temporary_model",
+      storage_bucket: core.BUCKETS.outputs,
+      storage_key: validObject,
+    });
+    expect(result.storedHash).toBe(expectedHash);
+    expect(result.job.status).toBe("failed");
+    expect(result.job.fail_reason).toBe("server restarted");
+    expect(result.orphanRemoved).toBe(true);
+    expect(result.remainingObjects).toContain(`${core.BUCKETS.outputs}/${validObject}`);
+    expect(result.remainingObjects).not.toContain(`${core.BUCKETS.outputs}/${orphanObject}`);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Display name resolution
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -584,6 +895,11 @@ test.describe('Display name resolution', () => {
     const saveRes = await post(`/api/jobs/${jobId}/save-model`, { name: saveName });
     expect(saveRes.status).toBe(201);
     savedModelId = ((saveRes.body as Record<string, unknown>).model as Record<string, unknown>).id as number;
+
+    const modelsRes = await get('/api/models');
+    expect(modelsRes.status).toBe(200);
+    const savedModel = (modelsRes.body as Array<Record<string, unknown>>).find(row => row.id === savedModelId);
+    expect(savedModel?.source).toBe('trained');
 
     const savedDetail = await get(`/api/jobs/${jobId}`);
     expect(savedDetail.status).toBe(200);

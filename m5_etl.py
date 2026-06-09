@@ -182,6 +182,57 @@ def select_model_feature_list(bundle: Any, model: Any, metadata: dict[str, Any])
     return feature_list
 
 
+def select_model_categorical_columns(bundle: Any, metadata: dict[str, Any], feature_list: list[str]) -> list[str]:
+    bundle_cats = []
+    if isinstance(bundle, dict):
+        bundle_cats = first_available_feature_list(
+            bundle.get("categorical_columns"),
+            bundle.get("metadata", {}).get("categorical_columns") if isinstance(bundle.get("metadata"), dict) else None,
+        )
+    metadata_cats = first_available_feature_list(
+        metadata.get("categorical_columns"),
+        metadata.get("model_metadata", {}).get("categorical_columns") if isinstance(metadata.get("model_metadata"), dict) else None,
+    )
+    categorical_columns = bundle_cats or metadata_cats or [col for col in feature_list if col in CATEGORICAL_COLUMNS]
+    return [col for col in categorical_columns if col in feature_list]
+
+
+def align_prediction_frame_for_model(
+    X: pd.DataFrame,
+    model: Any,
+    bundle: Any,
+    metadata: dict[str, Any],
+    feature_list: list[str],
+) -> pd.DataFrame:
+    if not isinstance(X, pd.DataFrame):
+        return X
+
+    cat_cols = select_model_categorical_columns(bundle, metadata, feature_list)
+    if not cat_cols:
+        return X
+
+    aligned = X.copy()
+    booster = getattr(model, "_Booster", None)
+    pandas_categorical = getattr(booster, "pandas_categorical", None) if booster is not None else None
+
+    if pandas_categorical is not None:
+        if len(cat_cols) != len(pandas_categorical):
+            fail(
+                "Selected model artifact expects a different categorical feature layout than the current dataset. "
+                f"Model categories: {len(pandas_categorical)}. Dataset categories: {len(cat_cols)}."
+            )
+        for col, categories in zip(cat_cols, pandas_categorical):
+            if col not in aligned.columns:
+                fail(f"Selected model is missing required categorical feature column: {col}")
+            aligned[col] = pd.Categorical(aligned[col], categories=list(categories))
+        return aligned
+
+    for col in cat_cols:
+        if col in aligned.columns and not pd.api.types.is_categorical_dtype(aligned[col]):
+            aligned[col] = aligned[col].astype("category")
+    return aligned
+
+
 def read_json(path: Path, default: Any) -> Any:
     if not path.exists():
         return default
@@ -937,11 +988,27 @@ def train(args: argparse.Namespace) -> None:
     print(f"[ACCURACY] {accuracy:.2f}")
 
 
-def load_artifact_bundle(artifact_dir: Path) -> tuple[Path, Path, dict[str, Any], dict[str, Any], Any]:
-    artifact_dir = artifact_dir.resolve()
-    model_path = artifact_dir / "model.joblib"
-    if not model_path.exists():
-        fail(f"Selected model artifact is missing model.joblib: {model_path}")
+def resolve_artifact_bundle_paths(artifact_ref: Path) -> tuple[Path, Path]:
+    resolved = artifact_ref.expanduser().resolve()
+    if resolved.is_file():
+        if resolved.suffix.lower() not in {".joblib", ".pkl", ".pickle"}:
+            fail(f"Selected model artifact must be a directory or a model binary: {resolved}")
+        return resolved.parent, resolved
+    if not resolved.exists():
+        fail(f"Selected model artifact folder does not exist: {resolved}")
+    if not resolved.is_dir():
+        fail(f"Selected model artifact folder must be a directory: {resolved}")
+
+    for name in ("model.joblib", "model_bundle.joblib", "model.pkl", "model.pickle"):
+        candidate = resolved / name
+        if candidate.exists():
+            return resolved, candidate
+
+    fail(f"Selected model artifact is missing model.joblib: {resolved / 'model.joblib'}")
+
+
+def load_artifact_bundle(artifact_ref: Path) -> tuple[Path, Path, dict[str, Any], dict[str, Any], Any]:
+    artifact_dir, model_path = resolve_artifact_bundle_paths(artifact_ref)
     metadata = read_artifact_metadata(artifact_dir)
     try:
         bundle = joblib.load(model_path)
@@ -968,7 +1035,7 @@ def run_selected_model_inference(args: argparse.Namespace) -> tuple[Path, Path, 
         fail(f"Selected model cannot run on this dataset. Missing feature columns: {', '.join(missing_features)}")
 
     history_df, valid_df = validation_window_frames(parquet_path, feature_list)
-    X = valid_df[feature_list]
+    X = align_prediction_frame_for_model(valid_df[feature_list], model, bundle, model_metadata, feature_list)
     try:
         preds = model.predict(X)
     except Exception as exc:
