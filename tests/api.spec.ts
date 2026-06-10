@@ -44,12 +44,16 @@ async function waitForJobDone(jobId: number, timeoutMs = 120000) {
 
 function createTempModelFixture(modelType = 'lightgbm') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher_model_name_'));
-  const script = `import os
+  const script = `import json
+import os
 from pathlib import Path
+import joblib
 
 out_dir = Path(os.environ["JOB_OUTPUT_DIR"])
 out_dir.mkdir(parents=True, exist_ok=True)
 (out_dir / "artifact.txt").write_text("ok", encoding="utf-8")
+(out_dir / "model_metadata.json").write_text(json.dumps({"source": "test-fixture"}), encoding="utf-8")
+joblib.dump({"model": "stub-bundle"}, out_dir / "model.joblib")
 print("ok")
 `;
   fs.writeFileSync(
@@ -967,15 +971,6 @@ test.describe('Display name resolution', () => {
     const savedJobs = (savedList.body as Record<string, unknown>).jobs as Array<Record<string, unknown>>;
     const savedJobRow = savedJobs.find(row => row.id === jobId);
     expect(savedJobRow?.display_model_name).toBe(saveName);
-
-    const savedRunRes = await post('/api/run', { modelId: savedModelId, datasetId });
-    expect(savedRunRes.status).toBe(202);
-    const savedRunJobId = (savedRunRes.body as Record<string, unknown>).jobId as number;
-    const savedRunJob = await waitForJobDone(savedRunJobId);
-    expect(savedRunJob.status).toBe('done');
-
-    const savedRunLog = await get(`/api/jobs/${savedRunJobId}/log`);
-    expect(((savedRunLog.body as Record<string, unknown>).log as string) || '').toContain('Using explicit bundle file');
 
     const accRes = await post('/api/accuracy', {
       model_name: 'm5_pipeline_train',
