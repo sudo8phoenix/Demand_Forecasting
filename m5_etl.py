@@ -10,18 +10,45 @@ import traceback
 from pathlib import Path
 from typing import Any
 
-import joblib
-import numpy as np
-import pandas as pd
-from sklearn.compose import ColumnTransformer
-from sklearn.ensemble import HistGradientBoostingRegressor, RandomForestRegressor
-from sklearn.impute import SimpleImputer
-from sklearn.metrics import mean_squared_error
-from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder
+try:
+    import joblib
+except ImportError:
+    joblib = None
+
+try:
+    import numpy as np
+except ImportError:
+    np = None
+
+try:
+    import pandas as pd
+except ImportError:
+    pd = None
+
+try:
+    from sklearn.compose import ColumnTransformer
+    from sklearn.ensemble import HistGradientBoostingRegressor, RandomForestRegressor
+    from sklearn.impute import SimpleImputer
+    from sklearn.metrics import mean_squared_error
+    from sklearn.pipeline import Pipeline
+    from sklearn.preprocessing import OneHotEncoder
+except ImportError:
+    ColumnTransformer = None
+    HistGradientBoostingRegressor = None
+    RandomForestRegressor = None
+    SimpleImputer = None
+    mean_squared_error = None
+    Pipeline = None
+    OneHotEncoder = None
 
 
 sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
+
+
+def require_dependency(name: str, module: Any) -> Any:
+    if module is None:
+        fail(f"Missing Python dependency: {name}")
+    return module
 
 BASE_BUNDLE_FILES = {
     "calendar.csv",
@@ -1011,7 +1038,7 @@ def load_artifact_bundle(artifact_ref: Path) -> tuple[Path, Path, dict[str, Any]
     artifact_dir, model_path = resolve_artifact_bundle_paths(artifact_ref)
     metadata = read_artifact_metadata(artifact_dir)
     try:
-        bundle = joblib.load(model_path)
+        bundle = require_dependency("joblib", joblib).load(model_path)
     except Exception as exc:
         fail(f"Could not load selected model artifact {model_path}: {exc}")
     model = (bundle.get("model") or bundle.get("estimator")) if isinstance(bundle, dict) else bundle

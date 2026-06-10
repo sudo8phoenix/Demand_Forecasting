@@ -4,9 +4,6 @@
   <meta charset="UTF-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
   <title>Simultaneous Predictive AI Launcher</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com"/>
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
-  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:ital,wght@0,300;0,400;0,500;1,400&family=DM+Sans:wght@300;400;500&display=swap" rel="stylesheet"/>
   <style>
     *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
     :root{
@@ -17,7 +14,7 @@
       --train-col:#a78bfa;--run-col:#34d399;
       --sidebar-w:220px;--sidebar-collapsed:52px;
     }
-    html,body{height:100%;background:var(--bg);color:var(--text);font-family:'DM Sans',sans-serif;font-size:14px;overflow:hidden}
+    html,body{height:100%;background:var(--bg);color:var(--text);font-family:'DM Sans','Avenir Next','Segoe UI',sans-serif;font-size:14px;overflow:hidden}
     body::before{content:'';position:fixed;inset:0;pointer-events:none;z-index:0;
       background-image:linear-gradient(rgba(0,212,255,0.03) 1px,transparent 1px),linear-gradient(90deg,rgba(0,212,255,0.03) 1px,transparent 1px);
       background-size:40px 40px}
@@ -1054,8 +1051,6 @@
   </div><!-- main -->
 </div><!-- app -->
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
-
 <div class="toast" id="toast">
   <span class="toast-icon" id="toast-icon">✓</span>
   <div class="toast-body">
@@ -1145,6 +1140,21 @@ let rowPublishContext  = null; // { modelName, modelId, jobId, accuracy }
 let modelPreflightOk   = true;
 let requirementsTimer  = null;
 let forecastRetryTimer = null;
+let chartLoaderPromise = null;
+
+function ensureChartJs(){
+  if(typeof window.Chart === 'function') return Promise.resolve(window.Chart);
+  if(chartLoaderPromise) return chartLoaderPromise;
+  chartLoaderPromise = new Promise((resolve)=>{
+    const script=document.createElement('script');
+    script.src='https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js';
+    script.async=true;
+    script.onload=()=>resolve(window.Chart||null);
+    script.onerror=()=>resolve(null);
+    document.head.appendChild(script);
+  });
+  return chartLoaderPromise;
+}
 
 function showVersionForecast(modelId, tag, jobId){
   const model=modelsCache.find(m=>m.id===modelId);
@@ -2727,6 +2737,11 @@ function phSetView(view) {
 function renderPhChart(rows) {
   const panel = document.getElementById('ph-chart-panel');
   if(!rows.length){panel.style.display='none'; return}
+  if(typeof window.Chart !== 'function'){
+    panel.style.display='block';
+    ensureChartJs().then(()=>renderPhChart(rows)).catch(()=>{});
+    return;
+  }
   panel.style.display='block';
   const chrono = [...rows].reverse();
   const labels = chrono.map(r => new Date(r.recorded_at).toLocaleDateString('en-GB',{day:'2-digit',month:'short'}));
@@ -3013,7 +3028,7 @@ document.getElementById('dataset-file-picker').addEventListener('change', functi
 });
 
 // ── boot ──────────────────────────────────────────────────────────────────────
-window.addEventListener("load",()=>{
+document.addEventListener("DOMContentLoaded",()=>{
   const p=new URLSearchParams(location.search);
   if(p.has("job"))      showView("job",parseInt(p.get("job")));
   else if(p.has("models"))   showView("models");
@@ -3022,6 +3037,7 @@ window.addEventListener("load",()=>{
   else if(p.has("records"))  showView("pipeline");
   else if(p.has("publish"))  showView("publish");
   else showView("list");
+  ensureChartJs().catch(()=>{});
 });
 </script>
 </body>
