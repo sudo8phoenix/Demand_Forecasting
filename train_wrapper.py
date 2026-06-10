@@ -6,8 +6,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pandas as pd
-
 
 sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
 
@@ -19,6 +17,7 @@ def dataset_columns(path: str | None) -> list[str]:
     if data_path.suffix.lower() == ".parquet":
         import pyarrow.parquet as pq
         return pq.read_schema(data_path).names
+    import pandas as pd
     return list(pd.read_csv(data_path, nrows=0).columns)
 
 

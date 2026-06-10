@@ -5,8 +5,10 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
-import pandas as pd
+if TYPE_CHECKING:
+    import pandas as pd
 
 
 sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
@@ -18,6 +20,7 @@ def dataset_columns(path: str | None) -> list[str]:
     if data_path.suffix.lower() == ".parquet":
         import pyarrow.parquet as pq
         return pq.read_schema(data_path).names
+    import pandas as pd
     return list(pd.read_csv(data_path, nrows=0).columns)
 
 
@@ -51,12 +54,13 @@ def infer_date_col(csv_path: str | None, explicit: str | None) -> str | None:
 
 
 def render_forecast_plot(
-    df: pd.DataFrame,
+    df: Any,
     output_path: Path,
     pred_col: str = "prediction",
     date_col: str | None = None,
     actual_col: str | None = None,
 ) -> None:
+    import pandas as pd
     import matplotlib
 
     matplotlib.use("Agg")
@@ -253,6 +257,7 @@ def main() -> None:
     print(f"[run] Predictions written to: {output}")
 
     try:
+        import pandas as pd
         df = pd.read_csv(output)
         columns = list(df.columns)
         pred_col = next((col for col in ["prediction", "sales", "target"] if col in df.columns), None)

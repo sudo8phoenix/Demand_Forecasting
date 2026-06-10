@@ -337,6 +337,7 @@ function createJobRunnerService(deps) {
   }
 
   function findForecastImage(jobId, modelPath, startedAt, type = "") {
+    const freshnessGraceMs = 2000;
     const outDir = jobOutputDir(jobId);
     console.log(`[forecast] outDir: ${outDir}, exists: ${fs.existsSync(outDir)}`);
     const preferredNames = type === "train"
@@ -354,7 +355,7 @@ function createJobRunnerService(deps) {
     }
 
     const resolvedModelPath = String(modelPath || "").trim();
-    if (resolvedModelPath && fs.existsSync(resolvedModelPath)) {
+    if (type === "train" && resolvedModelPath && fs.existsSync(resolvedModelPath)) {
       const stat = fs.statSync(resolvedModelPath);
       if (stat.isFile()) {
         freshForecastCandidates.push(path.dirname(resolvedModelPath));
@@ -375,7 +376,7 @@ function createJobRunnerService(deps) {
         if (!fs.existsSync(explicit)) continue;
         try {
           const stat = fs.statSync(explicit);
-          if (Number.isFinite(startedAt) && stat.mtimeMs < startedAt) continue;
+          if (Number.isFinite(startedAt) && stat.mtimeMs < (startedAt - freshnessGraceMs)) continue;
           console.log(`[forecast] using fresh fallback forecast from ${explicit} (mtime=${stat.mtimeMs}, startedAt=${startedAt})`);
           return explicit;
         } catch (_) {}
