@@ -66,12 +66,16 @@ async function waitForJobDone(jobId: number, timeoutMs = 120000) {
 
 function createTempModelFixture(modelType = 'lightgbm') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher_ui_model_name_'));
-  const script = `import os
+  const script = `import json
+import os
 from pathlib import Path
+import joblib
 
 out_dir = Path(os.environ["JOB_OUTPUT_DIR"])
 out_dir.mkdir(parents=True, exist_ok=True)
 (out_dir / "artifact.txt").write_text("ok", encoding="utf-8")
+(out_dir / "model_metadata.json").write_text(json.dumps({"source": "test-fixture"}), encoding="utf-8")
+joblib.dump({"model": "stub-bundle"}, out_dir / "model.joblib")
 print("ok")
 `;
   fs.writeFileSync(
