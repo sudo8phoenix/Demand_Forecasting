@@ -30,6 +30,20 @@ def _conf(ctx, key: str, default: str = "") -> str:
     return str(value) if value is not None else default
 
 
+def _resolve_launcher_job_id(dag_id: str, dag_run_id: str) -> int | None:
+    try:
+        resp = requests.get(
+            f"{LAUNCHER_URL}/api/jobs/resolve-airflow",
+            params={"dagId": dag_id, "dagRunId": dag_run_id},
+            timeout=5,
+        )
+        resp.raise_for_status()
+        return int(resp.json().get("jobId"))
+    except Exception as exc:
+        print(f"[m5_airflow] Could not resolve launcher job id for {dag_id}/{dag_run_id}: {exc}")
+        return None
+
+
 def _run_m5(command: str, **ctx) -> None:
     run_id = _conf(ctx, "run_id", ctx["dag_run"].run_id.replace(":", "_").replace("+", "_"))
     model_artifact = _conf(ctx, "model_artifact")
@@ -86,48 +100,7 @@ def _run_m5(command: str, **ctx) -> None:
             rmse_val = float(rmse.group(1)) if rmse else None
             wape_val = float(wape.group(1)) if wape else None
             
-            def _resolve_launcher_job_id() -> int | None:
-                try:
-                    jobs_resp = requests.get(
-                        f"{LAUNCHER_URL}/api/jobs",
-                        params={"limit": 20, "page": 1},
-                        timeout=10,
-                    )
-                    jobs_resp.raise_for_status()
-                    jobs_list = jobs_resp.json().get("jobs", [])
-                except Exception as exc:
-                    print(f"[m5_airflow] Could not fetch job list: {exc}")
-                    return None
-
-                candidates = []
-                for job in jobs_list:
-                    if job.get("type") != "pipeline":
-                        continue
-                    extra = str(job.get("extra_args") or "")
-                    if "m5_inference" not in extra:
-                        continue
-                    if run_id in extra or ctx["dag_run"].run_id in extra or "m5_inference" in extra:
-                        candidates.append(job)
-
-                if not candidates:
-                    candidates = [
-                        job for job in jobs_list
-                        if job.get("type") == "pipeline" and "m5_inference" in str(job.get("extra_args") or "")
-                    ]
-
-                if not candidates:
-                    return None
-
-                def started_ms(job):
-                    try:
-                        return int(job.get("started_at") or 0)
-                    except Exception:
-                        return 0
-
-                candidates.sort(key=started_ms, reverse=True)
-                return candidates[0].get("id")
-
-            job_id = _resolve_launcher_job_id()
+            job_id = _resolve_launcher_job_id("m5_inference", ctx["dag_run"].run_id)
             if job_id is None:
                 print("[m5_airflow] Could not determine launcher job id for forecast upload")
             

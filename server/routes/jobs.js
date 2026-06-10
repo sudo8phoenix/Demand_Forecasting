@@ -128,6 +128,30 @@ module.exports = function createJobsRouter(ctx = {}) {
     });
   });
 
+  router.get("/api/jobs/resolve-airflow", (req, res) => {
+    const dagId = String(req.query.dagId || "").trim();
+    const dagRunId = String(req.query.dagRunId || "").trim();
+    if (!dagId || !dagRunId) {
+      return res.status(400).json({ error: "dagId and dagRunId are required" });
+    }
+
+    const jobs = core.dbAll(
+      `SELECT * FROM jobs
+       WHERE type = 'pipeline' AND extra_args LIKE ?
+       ORDER BY started_at DESC, id DESC
+       LIMIT 200`,
+      [`%"dag_run_id":"${dagRunId.replace(/"/g, '\\"')}"%`]
+    );
+
+    const job = jobs.find((candidate) => {
+      const meta = parseJobExtraArgs(candidate);
+      return meta?.dag_id === dagId && meta?.dag_run_id === dagRunId;
+    });
+
+    if (!job) return res.status(404).json({ error: "Airflow-backed job not found" });
+    return res.json({ jobId: job.id });
+  });
+
   router.get("/api/jobs/:id", async (req, res) => {
     const id = parseInt(req.params.id);
     const job = core.dbGet(`SELECT * FROM jobs WHERE id = ?`, [id]);
