@@ -7,6 +7,15 @@ module.exports = function createDatasetsRouter(ctx = {}) {
   const core = ctx.core || require("../core");
   const router = express.Router();
 
+  function allowedDatasetInspectionRoots() {
+    const roots = [require("../config").DATASETS_ROOT];
+    for (const row of core.dbAll(`SELECT path, test_path FROM datasets`)) {
+      if (row.path) roots.push(row.path);
+      if (row.test_path) roots.push(row.test_path);
+    }
+    return roots;
+  }
+
   router.get("/api/datasets", (req, res) => {
     const datasets = core.dbAll(`SELECT * FROM datasets ORDER BY name ASC`).map((row) => ({
       ...row,
@@ -142,10 +151,16 @@ module.exports = function createDatasetsRouter(ctx = {}) {
     const { path: dpath } = req.query;
     if (!dpath) return res.json({ files: [] });
     try {
-      if (!require("fs").existsSync(dpath)) return res.json({ files: [], error: "Path not found" });
-      const stat = require("fs").statSync(dpath);
-      if (stat.isDirectory()) return res.json({ files: require("fs").readdirSync(dpath, { withFileTypes: true }).filter(e => e.isFile()).map(e => e.name).sort() });
-      return res.json({ files: [require("path").basename(dpath)] });
+      const resolvedPath = path.resolve(dpath);
+      if (!fs.existsSync(resolvedPath)) return res.json({ files: [], error: "Path not found" });
+      if (!core.pathWithinAllowedRoots(resolvedPath, allowedDatasetInspectionRoots())) {
+        return res.status(403).json({ files: [], error: "Access denied: path outside dataset directories" });
+      }
+      const stat = fs.statSync(resolvedPath);
+      if (stat.isDirectory()) {
+        return res.json({ files: fs.readdirSync(resolvedPath, { withFileTypes: true }).filter(e => e.isFile()).map(e => e.name).sort() });
+      }
+      return res.json({ files: [path.basename(resolvedPath)] });
     } catch (e) { return res.json({ files: [], error: e.message }); }
   });
 

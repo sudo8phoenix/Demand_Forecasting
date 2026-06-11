@@ -174,10 +174,27 @@ module.exports = function createPublishingRouter(ctx = {}) {
       return PUBLISH_ALLOW_EXTS.includes(ext);
     });
 
+    let wape = null;
+    let smape = null;
+    let rmse = null;
     let accuracy = null;
     if (jobId) {
-      const acc = core.dbGet(`SELECT accuracypercentage FROM accuracy WHERE job_id = ? ORDER BY recorded_at DESC LIMIT 1`, [parseInt(jobId, 10)]);
-      if (acc) accuracy = acc.accuracypercentage;
+      const acc = core.dbGet(
+        `SELECT wape, smape, rmse, accuracypercentage
+         FROM accuracy
+         WHERE job_id = ?
+         ORDER BY recorded_at DESC
+         LIMIT 1`,
+        [parseInt(jobId, 10)]
+      );
+      if (acc) {
+        wape = acc.wape != null && Number.isFinite(Number(acc.wape)) ? Number(acc.wape) : null;
+        smape = acc.smape != null && Number.isFinite(Number(acc.smape)) ? Number(acc.smape) : null;
+        rmse = acc.rmse != null && Number.isFinite(Number(acc.rmse)) ? Number(acc.rmse) : null;
+        accuracy = acc.accuracypercentage != null && Number.isFinite(Number(acc.accuracypercentage))
+          ? Number(acc.accuracypercentage)
+          : null;
+      }
     }
 
     let fileCount = 0;
@@ -198,11 +215,11 @@ module.exports = function createPublishingRouter(ctx = {}) {
 
     meta.latest = tag;
     if (!meta.versions) meta.versions = [];
-    meta.versions.push({ tag, publishedAt: new Date().toISOString(), notes, jobId: jobId || null, accuracy });
+    meta.versions.push({ tag, publishedAt: new Date().toISOString(), notes, jobId: jobId || null, wape, smape, rmse, accuracy });
     await core.minioPutBuffer(core.BUCKETS.models, `${folderName}/meta.json`, JSON.stringify(meta, null, 2));
 
     console.log(`[publish] model "${model.name}" published as ${tag} (${fileCount} files)`);
-    res.json({ ok: true, tag, fileCount, accuracy });
+    res.json({ ok: true, tag, fileCount, wape, smape, rmse, accuracy });
   });
 
   router.get("/api/models/:id/versions", async (req, res) => {
@@ -248,6 +265,9 @@ module.exports = function createPublishingRouter(ctx = {}) {
       publishedAt: new Date().toISOString(),
       notes: "(recovered)",
       jobId: null,
+      wape: null,
+      smape: null,
+      rmse: null,
       accuracy: null,
     });
 

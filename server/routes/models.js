@@ -6,6 +6,15 @@ module.exports = function createModelsRouter(ctx = {}) {
   const core = ctx.core || require("../core");
   const router = express.Router();
 
+  function allowedModelInspectionRoots() {
+    const roots = [];
+    roots.push(...(core.modelRootCandidates ? core.modelRootCandidates({ includeMissing: true }) : []));
+    for (const row of core.dbAll(`SELECT path FROM models`)) {
+      if (row.path) roots.push(row.path);
+    }
+    return roots;
+  }
+
   router.get("/api/models", (req, res) => {
     try { core.discoverLocalModels(); } catch (e) { console.warn(`[models] discovery failed: ${e.message}`); }
     res.json(core.dbAll(`SELECT * FROM models ORDER BY name ASC`).map((row) => {
@@ -106,20 +115,18 @@ module.exports = function createModelsRouter(ctx = {}) {
 
   router.get("/api/model-files", (req, res) => {
     const { modelPath } = req.query;
-    if (!modelPath || !require("fs").existsSync(modelPath)) return res.json({ files: [], error: modelPath ? "Path not found" : null });
-    const modelsRoots = core.modelRootCandidates ? core.modelRootCandidates({ includeMissing: true }) : [];
-    modelsRoots.push(require("../config").ROOT_DIR);
-    const registeredPaths = core.dbAll(`SELECT path FROM models`).map(r => r.path);
-    const resolvedPath = require("path").resolve(modelPath);
-    const withinKnownRoot = modelsRoots.some(root => resolvedPath.startsWith(require("path").resolve(root)))
-      || registeredPaths.some(rp => resolvedPath.startsWith(require("path").resolve(rp)));
-    if (!withinKnownRoot) return res.status(403).json({ files: [], error: "Access denied: path outside model directories" });
+    if (!modelPath) return res.json({ files: [], error: null });
     try {
-      const stat = require("fs").statSync(modelPath);
-      if (stat.isFile()) return res.json({ files: [require("path").basename(modelPath)] });
-      const files = core.collectFiles(modelPath)
-        .map(fp => require("path").relative(modelPath, fp).replace(/\\/g, "/"))
-        .filter(rel => !rel.split("/").some(part => part.startsWith(".")))
+      const resolvedPath = path.resolve(modelPath);
+      if (!fs.existsSync(resolvedPath)) return res.json({ files: [], error: "Path not found" });
+      if (!core.pathWithinAllowedRoots(resolvedPath, allowedModelInspectionRoots())) {
+        return res.status(403).json({ files: [], error: "Access denied: path outside model directories" });
+      }
+      const stat = fs.statSync(resolvedPath);
+      if (stat.isFile()) return res.json({ files: [path.basename(resolvedPath)] });
+      const files = fs.readdirSync(resolvedPath, { withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => entry.name)
         .sort();
       res.json({ files });
     } catch (e) {
@@ -155,9 +162,14 @@ module.exports = function createModelsRouter(ctx = {}) {
   router.get("/api/model-readme", (req, res) => {
     const { modelPath } = req.query;
     if (!modelPath) return res.json({ readme: null });
+    const resolvedPath = path.resolve(modelPath);
+    if (!fs.existsSync(resolvedPath)) return res.json({ readme: null });
+    if (!core.pathWithinAllowedRoots(resolvedPath, allowedModelInspectionRoots())) {
+      return res.status(403).json({ error: "Access denied: path outside model directories" });
+    }
     const candidates = ["README.md", "readme.md", "README.txt"];
     for (const f of candidates) {
-      const fp = path.join(modelPath, f);
+      const fp = path.join(resolvedPath, f);
       if (fs.existsSync(fp)) {
         try { return res.json({ readme: fs.readFileSync(fp, "utf8") }); } catch (_) {}
       }
