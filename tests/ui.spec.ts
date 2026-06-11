@@ -369,10 +369,14 @@ test.describe('UI — smoke suite', () => {
       const job = await waitForJobDone(jobId);
       expect(job.status).toBe('done');
 
-      savedName = `Saved UI ${Date.now()}`;
-      const saveRes = await post(`/api/jobs/${jobId}/save-model`, { name: savedName });
+      const requestedSaveName = `Saved UI ${Date.now()}`;
+      savedName = requestedSaveName;
+      const saveRes = await post(`/api/jobs/${jobId}/save-model`, { name: requestedSaveName });
       expect(saveRes.status).toBe(201);
-      savedModelId = ((saveRes.body as Record<string, unknown>).model as Record<string, unknown>).id as number;
+      const savedModel = (saveRes.body as Record<string, unknown>).model as Record<string, unknown>;
+      savedModelId = savedModel.id as number;
+      savedName = savedModel.name as string;
+      expect(savedName).toBe(`${requestedSaveName}_${jobId}`);
 
       const accRes = await post('/api/accuracy', {
         model_name: 'm5_pipeline_train',

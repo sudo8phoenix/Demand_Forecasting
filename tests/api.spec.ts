@@ -946,10 +946,12 @@ test.describe('Display name resolution', () => {
     expect(jobRow?.display_model_name).toBe('LightGBM');
 
     const saveName = `Saved Friendly ${Date.now()}`;
-    savedDisplayName = saveName;
     const saveRes = await post(`/api/jobs/${jobId}/save-model`, { name: saveName });
     expect(saveRes.status).toBe(201);
-    savedModelId = ((saveRes.body as Record<string, unknown>).model as Record<string, unknown>).id as number;
+    const savedModelFromSave = (saveRes.body as Record<string, unknown>).model as Record<string, unknown>;
+    savedModelId = savedModelFromSave.id as number;
+    savedDisplayName = savedModelFromSave.name as string;
+    expect(savedDisplayName).toBe(`${saveName}_${jobId}`);
 
     const modelsRes = await get('/api/models');
     expect(modelsRes.status).toBe(200);
@@ -964,13 +966,13 @@ test.describe('Display name resolution', () => {
 
     const savedDetail = await get(`/api/jobs/${jobId}`);
     expect(savedDetail.status).toBe(200);
-    expect((savedDetail.body as Record<string, unknown>).display_model_name).toBe(saveName);
+    expect((savedDetail.body as Record<string, unknown>).display_model_name).toBe(savedDisplayName);
 
     const savedList = await get('/api/jobs');
     expect(savedList.status).toBe(200);
     const savedJobs = (savedList.body as Record<string, unknown>).jobs as Array<Record<string, unknown>>;
     const savedJobRow = savedJobs.find(row => row.id === jobId);
-    expect(savedJobRow?.display_model_name).toBe(saveName);
+    expect(savedJobRow?.display_model_name).toBe(savedDisplayName);
 
     const accRes = await post('/api/accuracy', {
       model_name: 'm5_pipeline_train',
