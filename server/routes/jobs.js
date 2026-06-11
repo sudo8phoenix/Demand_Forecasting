@@ -6,6 +6,14 @@ module.exports = function createJobsRouter(ctx = {}) {
   const core = ctx.core || require("../core");
   const router = express.Router();
 
+  function withJobIdSuffix(name, jobId) {
+    const trimmed = String(name || "").trim();
+    const normalizedJobId = Number(jobId);
+    if (!trimmed || !Number.isInteger(normalizedJobId) || normalizedJobId <= 0) return trimmed;
+    const suffix = `_${normalizedJobId}`;
+    return trimmed.endsWith(suffix) ? trimmed : `${trimmed}${suffix}`;
+  }
+
   function parseJobExtraArgs(job) {
     const raw = job?.extra_args;
     if (!raw) return {};
@@ -173,8 +181,9 @@ module.exports = function createJobsRouter(ctx = {}) {
 
   router.post("/api/jobs/:id/save-model", async (req, res) => {
     const id = parseInt(req.params.id, 10);
-    const name = String(req.body?.name || "").trim();
-    if (!name) return res.status(400).json({ error: "name required" });
+    const requestedName = String(req.body?.name || "").trim();
+    if (!requestedName) return res.status(400).json({ error: "name required" });
+    const name = withJobIdSuffix(requestedName, id);
 
     const job = core.dbGet(`SELECT * FROM jobs WHERE id = ?`, [id]);
     if (!job) return res.status(404).json({ error: "Job not found" });
@@ -279,6 +288,7 @@ module.exports = function createJobsRouter(ctx = {}) {
       core.writeFileAtomic(
         path.join(modelDir, "metadata.json"),
         JSON.stringify({
+          name,
           source: "job",
           source_job_id: id,
           source_model_name: job.model_name,
