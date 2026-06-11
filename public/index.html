@@ -1136,7 +1136,7 @@ let modelsCache       = [];
 let datasetsCache     = [];
 let sidebarCollapsed  = localStorage.getItem('sidebarCollapsed') === 'true';
 let allAccuracyRows   = []; // for filter
-let rowPublishContext  = null; // { modelName, modelId, jobId, accuracy }
+let rowPublishContext  = null; // { modelName, modelId, jobId, wapePct }
 let modelPreflightOk   = true;
 let requirementsTimer  = null;
 let forecastRetryTimer = null;
@@ -2815,7 +2815,7 @@ function openRowPublishModal(modelId, modelName, jobId, wapePct){
 
 async function confirmRowPublish(){
   if(!rowPublishContext) return;
-  const {modelId,modelName,jobId,accuracy}=rowPublishContext;
+  const {modelId,modelName,jobId,wapePct}=rowPublishContext;
   const tag=document.getElementById('pub-modal-tag').value.trim();
   const notes=document.getElementById('pub-modal-notes').value.trim();
   const btn=document.getElementById('pub-modal-confirm-btn');
@@ -2826,7 +2826,12 @@ async function confirmRowPublish(){
     const r=await fetch(`${BACKEND}/api/models/${modelId}/publish`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tag:tag||undefined,notes,jobId:jobId||undefined})});
     const data=await r.json();
     if(!r.ok){errEl.textContent=data.error||r.statusText;errEl.style.display='block';return}
-    toast('done',`Published ${data.tag}`,`${data.fileCount} file${data.fileCount!==1?'s':''}${data.wape!=null?' · WAPE '+((data.wape)*100).toFixed(1)+'%':''}`);
+    const metricText = data.wape != null
+      ? ` · WAPE ${(Number(data.wape) * 100).toFixed(1)}%`
+      : data.accuracy != null
+        ? ` · Accuracy ${Number(data.accuracy).toFixed(1)}%`
+        : "";
+    toast("done", `Published ${data.tag}`, `${data.fileCount} file${data.fileCount !== 1 ? "s" : ""}${metricText}`);
     closeInfoModal('publish');
     // Refresh versions panel if open
     if(openVersionPanels.has(modelId)) refreshModelVersionPanel(modelId);
@@ -2896,7 +2901,9 @@ function renderVersionsList(data){
   if(!versions.length){container.innerHTML='<div class="versions-empty">No versions published yet.</div>';return}
   container.innerHTML=versions.map(v=>{
     const isLatest=v.tag===data.latest;
-    const wapePctStr = v.accuracy != null ? (parseFloat(v.accuracy)).toFixed(1) + '%' : null;
+    const wapePctStr = v.wape != null ? (Number(v.wape) * 100).toFixed(1) + '%' : null;
+    const legacyAccuracyStr = v.accuracy != null ? Number(v.accuracy).toFixed(1) + '%' : null;
+    const metricText = wapePctStr ? `WAPE <span>${esc(wapePctStr)}</span>` : legacyAccuracyStr ? `Accuracy <span>${esc(legacyAccuracyStr)}</span>` : '';
     const fileCount=(v.files||[]).length;
     const filesOpen=isLatest;
     return `<div class="version-card ${isLatest?'is-latest':''}" id="vercard-${esc(v.tag)}">
@@ -2907,7 +2914,7 @@ function renderVersionsList(data){
             ${isLatest?'<span class="version-latest-badge">latest</span>':''}
           </div>
           <div class="version-meta">
-            ${wapePctStr?`<div class="version-meta-item">WAPE <span>${esc(wapePctStr)}</span></div>`:''}
+            ${metricText?`<div class="version-meta-item">${metricText}</div>`:''}
             ${v.jobId?`<div class="version-meta-item">job <span>#${esc(String(v.jobId))}</span></div>`:''}
             ${fileCount?`<div class="version-meta-item">files <span>${fileCount}</span></div>`:''}
           </div>

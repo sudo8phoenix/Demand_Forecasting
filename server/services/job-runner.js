@@ -218,7 +218,11 @@ function createJobRunnerService(deps) {
         console.warn(`[job ${jobId}] timed out after ${timeoutMs}ms, killing...`);
         try { child.kill("SIGTERM"); } catch (_) {}
         setTimeout(() => { try { child.kill("SIGKILL"); } catch (_) {} }, 5000);
-        dbRun(`UPDATE jobs SET status='failed', fail_reason='Job timed out', ended_at=? WHERE id=? AND status='running'`, [Date.now(), jobId]);
+        const timedOutAt = Date.now();
+        dbRun(
+          `UPDATE jobs SET status='failed', fail_reason='Job timed out', ended_at=?, duration_ms=? WHERE id=? AND status='running'`,
+          [timedOutAt, timedOutAt - startedAt, jobId]
+        );
         procs.delete(jobId);
       }
     }, timeoutMs);
@@ -235,11 +239,15 @@ function createJobRunnerService(deps) {
       console.log(`[debug] close fired job=${jobId} type=${type} fromPipeline=${meta.fromPipeline}`);
       const endedAt = Date.now(), duration_ms = endedAt - startedAt;
       const resolvedModelName = resolveActualModelName(type, requestedArgs, meta, cwd);
-      const row = dbGet(`SELECT status FROM jobs WHERE id = ?`, [jobId]);
+      const row = dbGet(`SELECT status, fail_reason FROM jobs WHERE id = ?`, [jobId]);
       procs.delete(jobId);
       progress.delete(jobId);
 
-      if (row?.status === "cancelled") {
+      if (row?.status === "failed") {
+        dbRun(`UPDATE jobs SET ended_at=?, duration_ms=? WHERE id=? AND status='failed'`, [endedAt, duration_ms, jobId]);
+        writeLog(lp, `\n[ERROR] ${row.fail_reason || "Job failed"}. Duration: ${fmtMs(duration_ms)}\n`);
+        writeLogMinio(jobId, `\n[ERROR] ${row.fail_reason || "Job failed"}. Duration: ${fmtMs(duration_ms)}\n`);
+      } else if (row?.status === "cancelled") {
         dbRun(`UPDATE jobs SET ended_at=?, duration_ms=? WHERE id=?`, [endedAt, duration_ms, jobId]);
         writeLog(lp, `\n[CANCELLED] Duration: ${fmtMs(duration_ms)}\n`);
         writeLogMinio(jobId, `\n[CANCELLED] Duration: ${fmtMs(duration_ms)}\n`);

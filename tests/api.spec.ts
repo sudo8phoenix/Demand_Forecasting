@@ -20,7 +20,7 @@ import { test, expect } from '@playwright/test';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { spawnSync } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 const core = require("../server/core");
 const { validateModelArtifactDir } = require("../server/services/model-artifacts");
 const crypto = require("crypto");
@@ -88,6 +88,172 @@ function runNodeScript(script: string, extraEnv: Record<string, string> = {}) {
   if (!stdout) return "";
   const lines = stdout.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   return lines[lines.length - 1] || "";
+}
+
+async function freshCoreForDb(dbPath: string) {
+  const corePath = require.resolve("../server/core");
+  const previousDbPath = process.env.DB_PATH;
+  delete require.cache[corePath];
+  process.env.DB_PATH = dbPath;
+  const freshCore = require("../server/core");
+  await freshCore.initDb();
+  if (previousDbPath === undefined) delete process.env.DB_PATH;
+  else process.env.DB_PATH = previousDbPath;
+  delete require.cache[corePath];
+  return freshCore;
+}
+
+async function startIsolatedLauncherServer(options: {
+  port: number;
+  dbPath: string;
+  jobRunTimeoutMs?: number;
+}) {
+  const env = {
+    ...process.env,
+    LAUNCHER_PORT: String(options.port),
+    DB_PATH: options.dbPath,
+    JOB_RUN_TIMEOUT_MS: String(options.jobRunTimeoutMs ?? 1800000),
+    AIRFLOW_URL: "http://localhost:9099",
+    AIRFLOW_USERNAME: "admin",
+    AIRFLOW_PASSWORD: "admin",
+    AIRFLOW_TRIGGER_RESCAN: "0",
+    MINIO_ENDPOINT: "localhost",
+    MINIO_PORT: "9002",
+    MINIO_ACCESS_KEY: "minioadmin",
+    MINIO_SECRET_KEY: "minioadmin",
+    HOST_DAGS_PATH: path.join(__dirname, "mock-dags"),
+    DEFAULT_MODEL_NAME: "Chronos-2",
+  };
+  const script = `
+    (async () => {
+      const fs = require("fs");
+      const path = require("path");
+      const { Readable } = require("stream");
+      const { boot } = require("./server/boot");
+      const core = require("./server/core");
+      const buckets = new Map();
+      const key = (bucket, objectName) => bucket + "/" + objectName;
+      const toBuffer = (data) => Buffer.isBuffer(data) ? Buffer.from(data) : Buffer.from(data || "");
+      const fakeMinio = {
+        listBuckets: async () => [],
+        fPutObject: async (bucket, objectName, filePath) => {
+          buckets.set(key(bucket, objectName), fs.readFileSync(filePath));
+          return { etag: "fake" };
+        },
+        putObject: async (bucket, objectName, data) => {
+          const buf = toBuffer(data);
+          buckets.set(key(bucket, objectName), buf);
+          return { etag: "fake" };
+        },
+        getObject: (bucket, objectName, cb) => {
+          const buf = buckets.get(key(bucket, objectName));
+          if (!buf) {
+            const err = new Error("missing object");
+            if (cb) return cb(err);
+            throw err;
+          }
+          const stream = Readable.from([buf]);
+          if (cb) return cb(null, stream);
+          return stream;
+        },
+        statObject: async (bucket, objectName) => {
+          const buf = buckets.get(key(bucket, objectName));
+          if (!buf) throw new Error("missing object");
+          return { size: buf.length };
+        },
+        listObjects: (bucket, prefix) => {
+          const items = [];
+          for (const [objectKey, buf] of buckets.entries()) {
+            if (!objectKey.startsWith(bucket + "/")) continue;
+            const objectName = objectKey.slice(bucket.length + 1);
+            if (prefix && !objectName.startsWith(prefix)) continue;
+            items.push({ name: objectName, size: buf.length });
+          }
+          return Readable.from(items, { objectMode: true });
+        },
+        removeObject: async (bucket, objectName) => {
+          buckets.delete(key(bucket, objectName));
+        },
+        fGetObject: async (bucket, objectName, destPath) => {
+          const buf = buckets.get(key(bucket, objectName));
+          if (!buf) throw new Error("missing object");
+          fs.mkdirSync(path.dirname(destPath), { recursive: true });
+          fs.writeFileSync(destPath, buf);
+        },
+      };
+      core.__setMinioClientForTests(fakeMinio);
+      await boot();
+      process.stdout.write("READY\\n");
+    })().catch((err) => {
+      console.error(err);
+      process.exit(1);
+    });
+  `;
+  const proc = spawn(process.execPath, ["-e", script], {
+    cwd: path.join(__dirname, ".."),
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Timed out waiting for server on ${options.port}`)), 30000);
+    const handleData = (chunk: Buffer) => {
+      if (chunk.toString().includes("READY")) {
+        clearTimeout(timer);
+        proc.stdout.off("data", handleData);
+        proc.stderr.off("data", handleErr);
+        resolve();
+      }
+    };
+    const handleErr = (chunk: Buffer) => {
+      const text = chunk.toString();
+      if (text.trim()) process.stderr.write(text);
+    };
+    proc.stdout.on("data", handleData);
+    proc.stderr.on("data", handleErr);
+    proc.once("exit", (code) => {
+      clearTimeout(timer);
+      reject(new Error(`Server exited before ready (${code ?? "unknown"})`));
+    });
+  });
+
+  await waitForJson(`http://127.0.0.1:${options.port}`, "/api/models", 30000);
+
+  return {
+    proc,
+    baseUrl: `http://127.0.0.1:${options.port}`,
+    async stop() {
+      if (proc.exitCode == null && proc.signalCode == null) {
+        proc.kill("SIGTERM");
+        await new Promise<void>((resolve) => proc.once("exit", () => resolve()));
+      }
+    },
+  };
+}
+
+async function waitForJson(baseUrl: string, pathSuffix: string, timeoutMs = 30000) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    try {
+      const res = await fetch(`${baseUrl}${pathSuffix}`);
+      if (res.ok || res.status >= 400) return res;
+    } catch (_) {}
+    await sleep(200);
+  }
+  throw new Error(`Timed out waiting for ${pathSuffix}`);
+}
+
+async function waitForJobToFinish(baseUrl: string, jobId: number, timeoutMs = 30000) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    const res = await fetch(`${baseUrl}/api/jobs/${jobId}`);
+    if (res.ok) {
+      const job = await res.json() as Record<string, unknown>;
+      if (job.status !== "running") return job;
+    }
+    await sleep(200);
+  }
+  throw new Error(`Timed out waiting for job ${jobId}`);
 }
 
 test.describe('M5 artifact loading', () => {
@@ -454,6 +620,298 @@ test.describe('Models', () => {
   test.afterAll(async () => {
     if (seededId) await cleanupModel(seededId);
     try { fs.rmSync(tempModelDir, { recursive: true }); } catch { /* ok */ }
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Targeted fixes
+// ─────────────────────────────────────────────────────────────────────────────
+
+test.describe('Targeted fixes', () => {
+  test('job timeout preserves failed status and error log', async () => {
+    const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher_timeout_db_'));
+    const dbPath = path.join(dbDir, 'test.db');
+    const modelDir = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher_timeout_model_'));
+    const modelName = `timeout_model_${Date.now()}`;
+    fs.writeFileSync(path.join(modelDir, 'model.json'), JSON.stringify({
+      name: modelName,
+      model_type: 'custom',
+      train_script: 'train_wrapper.py',
+      run_script: 'run_wrapper.py',
+      dataset_param: '--dataset',
+    }, null, 2));
+    fs.writeFileSync(path.join(modelDir, 'train_wrapper.py'), '# stub\n');
+    fs.writeFileSync(path.join(modelDir, 'run_wrapper.py'), [
+      'import os',
+      'import time',
+      'from pathlib import Path',
+      'out_dir = Path(os.environ["JOB_OUTPUT_DIR"])',
+      'out_dir.mkdir(parents=True, exist_ok=True)',
+      'print("sleeping", flush=True)',
+      'time.sleep(2)',
+      'print("done", flush=True)',
+      '',
+    ].join('\n'));
+
+    const tempCore = await freshCoreForDb(dbPath);
+    const modelId = tempCore.dbInsert(
+      `INSERT INTO models (name, path, created_at) VALUES (?, ?, ?)`,
+      [modelName, modelDir, Date.now()]
+    );
+
+    const server = await startIsolatedLauncherServer({ port: 5561, dbPath, jobRunTimeoutMs: 500 });
+    try {
+      const post = async (suffix: string, body: unknown) => {
+        const res = await fetch(`${server.baseUrl}${suffix}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        let parsed: unknown = null;
+        try { parsed = await res.json(); } catch {}
+        return { status: res.status, body: parsed };
+      };
+
+      const runRes = await post('/api/run', { modelId });
+      expect(runRes.status).toBe(202);
+      const jobId = (runRes.body as Record<string, unknown>).jobId as number;
+      expect(jobId).toBeTruthy();
+
+      const job = await waitForJobToFinish(server.baseUrl, jobId, 30000);
+      expect(job.status).toBe('failed');
+      expect(job.fail_reason).toBe('Job timed out');
+      expect(job.status).not.toBe('cancelled');
+
+      const logRes = await fetch(`${server.baseUrl}/api/jobs/${jobId}/log`).then((r) => r.json());
+      expect(String((logRes as Record<string, unknown>).log || '')).toContain('[ERROR] Job timed out');
+    } finally {
+      await server.stop();
+      fs.rmSync(dbDir, { recursive: true, force: true });
+      fs.rmSync(modelDir, { recursive: true, force: true });
+    }
+  });
+
+  test('Airflow helpers reject unsafe ids and use argv-safe docker calls', async () => {
+    const script = `
+      (async () => {
+        const childProcess = require("child_process");
+        const calls = [];
+        childProcess.execFile = (command, args, options, callback) => {
+          calls.push({ command, args, timeout: options?.timeout });
+          callback(null, "", "");
+        };
+        global.fetch = async (url, options = {}) => {
+          calls.push({ fetchUrl: String(url), method: options.method || "GET" });
+          return {
+            ok: false,
+            status: 404,
+            text: async () => "not found",
+          };
+        };
+        process.env.AIRFLOW_TRIGGER_RESCAN = "1";
+        process.env.AIRFLOW_SCHEDULER_CONTAINER = "safe-container";
+        const airflow = require("./server/services/airflow").createAirflowService();
+        const validDagIds = ["launcher_pipeline", "m5_inference", "dag.foo-1"].map((id) => airflow.assertSafeDagId(id));
+        await airflow.triggerAirflowDagRescan("launcher_pipeline");
+        let unsafeContainerError = null;
+        process.env.AIRFLOW_SCHEDULER_CONTAINER = "abc;touch /tmp/x";
+        try {
+          await airflow.triggerAirflowDagRescan("launcher_pipeline");
+        } catch (err) {
+          unsafeContainerError = err.message;
+        }
+        process.env.AIRFLOW_SCHEDULER_CONTAINER = "safe-container";
+        let unsafeDagError = null;
+        try {
+          await airflow.deleteDagFromAirflow("abc;touch /tmp/x");
+        } catch (err) {
+          unsafeDagError = err.message;
+        }
+        await airflow.deleteDagFromAirflow("launcher_pipeline");
+        console.log(JSON.stringify({ calls, validDagIds, unsafeContainerError, unsafeDagError }));
+        process.exit(0);
+      })().catch((err) => {
+        console.error(err);
+        process.exit(1);
+      });
+    `;
+    const output = runNodeScript(script);
+    const result = JSON.parse(output) as {
+      calls: Array<Record<string, unknown>>;
+      validDagIds: string[];
+      unsafeContainerError: string | null;
+      unsafeDagError: string | null;
+    };
+
+    expect(result.validDagIds).toEqual(['launcher_pipeline', 'm5_inference', 'dag.foo-1']);
+    expect(result.unsafeContainerError).toMatch(/Invalid Airflow scheduler container/);
+    expect(result.unsafeDagError).toMatch(/Invalid DAG id/);
+    expect(result.calls.some((call) => (call.command as string) === 'docker' && JSON.stringify(call.args) === JSON.stringify(['exec', 'safe-container', 'airflow', 'dags', 'reserialize']))).toBe(true);
+    expect(result.calls.some((call) => (call.command as string) === 'docker' && JSON.stringify(call.args) === JSON.stringify(['exec', 'safe-container', 'airflow', 'dags', 'delete', 'launcher_pipeline', '--yes']))).toBe(true);
+    expect(result.calls.some((call) => String(call.fetchUrl || '').includes('/dags/launcher_pipeline'))).toBe(true);
+    expect(result.calls.some((call) => String(call.fetchUrl || '').includes('abc;touch /tmp/x'))).toBe(false);
+  });
+
+  test('publish persists WAPE metrics and legacy accuracy', async () => {
+    const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher_publish_db_'));
+    const dbPath = path.join(dbDir, 'test.db');
+    const modelDir = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher_publish_model_'));
+    const legacyModelDir = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher_publish_legacy_'));
+    const modelName = `publish_model_${Date.now()}`;
+    const jobId = 424242;
+    const legacyJobId = 424243;
+    fs.writeFileSync(path.join(modelDir, 'model.json'), JSON.stringify({
+      name: modelName,
+      model_type: 'custom',
+      train_script: 'train_wrapper.py',
+      run_script: 'run_wrapper.py',
+      dataset_param: '--dataset',
+    }, null, 2));
+    fs.writeFileSync(path.join(modelDir, 'README.md'), '# publish fixture\n');
+    const legacyModelName = `${modelName}_legacy`;
+    fs.writeFileSync(path.join(legacyModelDir, 'model.json'), JSON.stringify({
+      name: legacyModelName,
+      model_type: 'custom',
+      train_script: 'train_wrapper.py',
+      run_script: 'run_wrapper.py',
+      dataset_param: '--dataset',
+    }, null, 2));
+
+    const tempCore = await freshCoreForDb(dbPath);
+    const modelId = tempCore.dbInsert(
+      `INSERT INTO models (name, path, created_at) VALUES (?, ?, ?)`,
+      [modelName, modelDir, Date.now()]
+    );
+    tempCore.dbInsert(
+      `INSERT INTO accuracy (model_name, dataset_name, smape, wape, rmse, accuracypercentage, job_id, train_job_id, recorded_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [modelName, 'dataset_a', 22.5, 0.1234, 9.1, null, jobId, null, Date.now()]
+    );
+    const legacyModelId = tempCore.dbInsert(
+      `INSERT INTO models (name, path, created_at) VALUES (?, ?, ?)`,
+      [legacyModelName, legacyModelDir, Date.now()]
+    );
+    tempCore.dbInsert(
+      `INSERT INTO accuracy (model_name, dataset_name, smape, wape, rmse, accuracypercentage, job_id, train_job_id, recorded_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [legacyModelName, 'dataset_b', null, null, null, 77.7, legacyJobId, null, Date.now()]
+    );
+
+    const server = await startIsolatedLauncherServer({ port: 5562, dbPath });
+    try {
+      const post = async (suffix: string, body: unknown) => {
+        const res = await fetch(`${server.baseUrl}${suffix}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        let parsed: unknown = null;
+        try { parsed = await res.json(); } catch {}
+        return { status: res.status, body: parsed };
+      };
+      const getJson = async (suffix: string) => {
+        const res = await fetch(`${server.baseUrl}${suffix}`);
+        return { status: res.status, body: await res.json() };
+      };
+
+      const publish = await post(`/api/models/${modelId}/publish`, { jobId, notes: 'wape fixture' });
+      expect(publish.status).toBe(200);
+      expect(publish.body).toMatchObject({ ok: true, wape: 0.1234, smape: 22.5, rmse: 9.1, accuracy: null });
+
+      const versions = await getJson(`/api/models/${modelId}/versions`);
+      expect(versions.status).toBe(200);
+      const versionRow = ((versions.body as Record<string, unknown>).versions as Array<Record<string, unknown>>)[0];
+      expect(versionRow).toMatchObject({ wape: 0.1234, smape: 22.5, rmse: 9.1, accuracy: null });
+      expect(Array.isArray(versionRow.files)).toBe(true);
+
+      const legacyPublish = await post(`/api/models/${legacyModelId}/publish`, { jobId: legacyJobId, notes: 'legacy fixture' });
+      expect(legacyPublish.status).toBe(200);
+      expect(legacyPublish.body).toMatchObject({ ok: true, wape: null, accuracy: 77.7 });
+      const legacyVersions = await getJson(`/api/models/${legacyModelId}/versions`);
+      const legacyRow = ((legacyVersions.body as Record<string, unknown>).versions as Array<Record<string, unknown>>)[0];
+      expect(legacyRow).toMatchObject({ wape: null, accuracy: 77.7 });
+    } finally {
+      await server.stop();
+      fs.rmSync(dbDir, { recursive: true, force: true });
+      fs.rmSync(modelDir, { recursive: true, force: true });
+      fs.rmSync(legacyModelDir, { recursive: true, force: true });
+    }
+  });
+
+  test('file inspection endpoints enforce allowed roots', async () => {
+    const modelDir = fs.mkdtempSync(path.join(os.tmpdir(), 'model-safe-'));
+    const siblingDir = `${modelDir}-sibling`;
+    fs.mkdirSync(siblingDir, { recursive: true });
+    fs.writeFileSync(path.join(modelDir, 'model.json'), JSON.stringify({
+      name: 'safe_inspection_model',
+      model_type: 'custom',
+      train_script: 'train_wrapper.py',
+      run_script: 'run_wrapper.py',
+      dataset_param: '--dataset',
+    }, null, 2));
+    fs.writeFileSync(path.join(modelDir, 'train_wrapper.py'), '# stub\n');
+    fs.writeFileSync(path.join(modelDir, 'run_wrapper.py'), '# stub\n');
+    fs.writeFileSync(path.join(modelDir, 'README.md'), 'authorized model readme');
+    fs.writeFileSync(path.join(modelDir, 'weights.bin'), 'x');
+    fs.writeFileSync(path.join(siblingDir, 'README.md'), 'unauthorized model readme');
+    fs.writeFileSync(path.join(siblingDir, 'other.txt'), 'x');
+
+    const modelName = `safe_inspection_${Date.now()}`;
+    const createModel = await post('/api/models', { name: modelName, path: modelDir });
+    expect(createModel.status).toBe(201);
+    const modelId = (createModel.body as Record<string, unknown>).id as number;
+
+    const modelFiles = await get(`/api/model-files?modelPath=${encodeURIComponent(modelDir)}`);
+    expect(modelFiles.status).toBe(200);
+    expect((modelFiles.body as Record<string, unknown>).files).toEqual([
+      'README.md',
+      'model.json',
+      'run_wrapper.py',
+      'train_wrapper.py',
+      'weights.bin',
+    ]);
+
+    const modelReadme = await get(`/api/model-readme?modelPath=${encodeURIComponent(modelDir)}`);
+    expect(modelReadme.status).toBe(200);
+    expect((modelReadme.body as Record<string, unknown>).readme).toContain('authorized model readme');
+
+    const siblingReadme = await get(`/api/model-readme?modelPath=${encodeURIComponent(siblingDir)}`);
+    expect(siblingReadme.status).toBe(403);
+
+    const modelSibling = await get(`/api/model-files?modelPath=${encodeURIComponent(siblingDir)}`);
+    expect(modelSibling.status).toBe(403);
+
+    const modelEtc = await get('/api/model-files?modelPath=/etc');
+    expect(modelEtc.status).toBe(403);
+
+    const missingOutside = await get(`/api/model-files?modelPath=${encodeURIComponent(path.join(os.tmpdir(), `missing_${Date.now()}`))}`);
+    expect(missingOutside.status).toBe(200);
+    expect((missingOutside.body as Record<string, unknown>).error).toMatch(/Path not found/);
+
+    const datasetDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dataset-safe-'));
+    fs.writeFileSync(path.join(datasetDir, 'series.csv'), 'a,b\n1,2\n');
+    fs.writeFileSync(path.join(datasetDir, 'notes.txt'), 'dataset note');
+    const datasetName = `safe_dataset_${Date.now()}`;
+    const createDataset = await post('/api/datasets', { name: datasetName, path: datasetDir });
+    expect(createDataset.status).toBe(201);
+    const datasetId = (createDataset.body as Record<string, unknown>).id as number;
+
+    const datasetFiles = await get(`/api/dataset-files?path=${encodeURIComponent(datasetDir)}`);
+    expect(datasetFiles.status).toBe(200);
+    expect((datasetFiles.body as Record<string, unknown>).files).toEqual(['notes.txt', 'series.csv']);
+
+    const outsideDataset = await get(`/api/dataset-files?path=${encodeURIComponent(siblingDir)}`);
+    expect(outsideDataset.status).toBe(403);
+
+    const missingDataset = await get(`/api/dataset-files?path=${encodeURIComponent(path.join(os.tmpdir(), `missing_dataset_${Date.now()}`))}`);
+    expect(missingDataset.status).toBe(200);
+    expect((missingDataset.body as Record<string, unknown>).error).toMatch(/Path not found/);
+
+    await del(`/api/models/${modelId}`);
+    await del(`/api/datasets/${datasetId}`);
+    fs.rmSync(modelDir, { recursive: true, force: true });
+    fs.rmSync(siblingDir, { recursive: true, force: true });
+    fs.rmSync(datasetDir, { recursive: true, force: true });
   });
 });
 

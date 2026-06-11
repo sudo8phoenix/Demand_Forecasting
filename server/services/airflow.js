@@ -1,6 +1,6 @@
 const fs = require("fs");
 const path = require("path");
-const { exec } = require("child_process");
+const { execFile } = require("child_process");
 const config = require("../config");
 const { writeFileAtomic } = require("../utils/fs-helpers");
 
@@ -19,6 +19,21 @@ function createAirflowService() {
 
   function safeDagSegment(str) {
     return String(str || "").toLowerCase().replace(/[^a-z0-9]+/g, "").replace(/^_+|_+$/g, "").slice(0, 40);
+  }
+
+  const SAFE_DOCKER_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+  const SAFE_DAG_ID = /^[A-Za-z0-9_.-]+$/;
+
+  function assertSafeDockerName(value, label) {
+    const normalized = String(value || "").trim();
+    if (!SAFE_DOCKER_NAME.test(normalized)) throw new Error(`Invalid ${label}`);
+    return normalized;
+  }
+
+  function assertSafeDagId(value) {
+    const normalized = String(value || "").trim();
+    if (!SAFE_DAG_ID.test(normalized)) throw new Error("Invalid DAG id");
+    return normalized;
   }
 
   function cronFieldMatches(value, field) {
@@ -140,9 +155,9 @@ function createAirflowService() {
     return filePath;
   }
 
-  function execPromise(cmd, timeout = 120000) {
+  function execFilePromise(command, args = [], timeout = 120000) {
     return new Promise((resolve, reject) => {
-      exec(cmd, { timeout }, (err, stdout, stderr) => {
+      execFile(command, args, { timeout }, (err, stdout, stderr) => {
         if (err) reject(Object.assign(new Error(err.message), { stdout, stderr }));
         else resolve({ stdout, stderr });
       });
@@ -151,8 +166,11 @@ function createAirflowService() {
 
   function triggerAirflowDagRescan(dagId) {
     if (process.env.AIRFLOW_TRIGGER_RESCAN === "0") return Promise.resolve();
-    const container = process.env.AIRFLOW_SCHEDULER_CONTAINER || "airflow-launcher-airflow-scheduler-1";
-    return execPromise(`docker exec ${container} airflow dags reserialize`, 120000)
+    const container = assertSafeDockerName(
+      process.env.AIRFLOW_SCHEDULER_CONTAINER || "airflow-launcher-airflow-scheduler-1",
+      "Airflow scheduler container"
+    );
+    return execFilePromise("docker", ["exec", container, "airflow", "dags", "reserialize"], 120000)
       .then(() => { console.log(`[airflow] reserialize completed${dagId ? ` (${dagId})` : ""}`); })
       .catch((e) => {
         const detail = (e.stderr || e.stdout || e.message || "").trim();
@@ -169,8 +187,9 @@ function createAirflowService() {
   }
 
   function deleteDagFiles(dagId) {
+    const safeDagId = assertSafeDagId(dagId);
     let deleted = false;
-    for (const fp of dagFilePaths(dagId)) {
+    for (const fp of dagFilePaths(safeDagId)) {
       if (fs.existsSync(fp)) {
         fs.unlinkSync(fp);
         deleted = true;
@@ -214,22 +233,26 @@ function createAirflowService() {
   }
 
   async function deleteDagFromAirflow(dagId) {
+    const safeDagId = assertSafeDagId(dagId);
     try {
-      await airflowFetch(`/dags/${encodeURIComponent(dagId)}`, { method: "DELETE" });
-      console.log(`[airflow] REST deleted DAG: ${dagId}`);
+      await airflowFetch(`/dags/${encodeURIComponent(safeDagId)}`, { method: "DELETE" });
+      console.log(`[airflow] REST deleted DAG: ${safeDagId}`);
       return true;
     } catch (e) {
-      console.warn(`[airflow] REST DELETE ${dagId}: ${e.message}`);
+      console.warn(`[airflow] REST DELETE ${safeDagId}: ${e.message}`);
     }
     if (process.env.AIRFLOW_TRIGGER_RESCAN === "0") return false;
-    const container = process.env.AIRFLOW_SCHEDULER_CONTAINER || "airflow-launcher-airflow-scheduler-1";
+    const container = assertSafeDockerName(
+      process.env.AIRFLOW_SCHEDULER_CONTAINER || "airflow-launcher-airflow-scheduler-1",
+      "Airflow scheduler container"
+    );
     try {
-      await execPromise(`docker exec ${container} airflow dags delete ${dagId} --yes`, 25_000);
-      console.log(`[airflow] CLI deleted DAG: ${dagId}`);
+      await execFilePromise("docker", ["exec", container, "airflow", "dags", "delete", safeDagId, "--yes"], 25_000);
+      console.log(`[airflow] CLI deleted DAG: ${safeDagId}`);
       return true;
     } catch (e) {
       const detail = (e.stderr || e.stdout || e.message || "").trim();
-      console.warn(`[airflow] CLI delete ${dagId}: ${detail}`);
+      console.warn(`[airflow] CLI delete ${safeDagId}: ${detail}`);
       return false;
     }
   }
@@ -254,7 +277,7 @@ function createAirflowService() {
     dagStartDateUtc,
     deleteDagFiles,
     deleteDagFromAirflow,
-    execPromise,
+    execFilePromise,
     firstRunUtcFromIst,
     istCalendarParts,
     istToUtcCron,
@@ -264,6 +287,8 @@ function createAirflowService() {
     readDagConfig,
     removeDagConfigEntry,
     safeDagSegment,
+    assertSafeDagId,
+    assertSafeDockerName,
     triggerAirflowDag,
     triggerAirflowDagRescan,
     writeDagConfig,

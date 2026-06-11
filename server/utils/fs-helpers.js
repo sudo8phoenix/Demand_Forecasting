@@ -72,10 +72,14 @@ function normalizeModelName(name) {
   return String(name || "").trim().toLowerCase();
 }
 
-function assertWithinRoot(rootPath, candidatePath) {
+function isPathInsideRoot(rootPath, candidatePath) {
   const root = path.resolve(rootPath);
   const candidate = path.resolve(candidatePath);
   return candidate === root || candidate.startsWith(root + path.sep);
+}
+
+function assertWithinRoot(rootPath, candidatePath) {
+  return isPathInsideRoot(rootPath, candidatePath);
 }
 
 function modelRootCandidates({ includeMissing = false } = {}) {
@@ -90,6 +94,12 @@ function pathWithinAnyModelRoot(candidatePath) {
   const resolved = normalizeResolvedPath(candidatePath);
   if (!resolved) return false;
   return modelRootCandidates({ includeMissing: true }).some((root) => assertWithinRoot(root, resolved));
+}
+
+function pathWithinAllowedRoots(candidatePath, roots = []) {
+  const resolved = normalizeResolvedPath(candidatePath);
+  if (!resolved) return false;
+  return roots.filter(Boolean).some((root) => isPathInsideRoot(root, resolved));
 }
 
 function resolveWritableModelsRoot() {
@@ -216,11 +226,13 @@ module.exports = {
   copyDirectoryRecursive,
   csvHeaderColumns,
   hasArg,
+  isPathInsideRoot,
   modelRootCandidates,
   normalizeModelName,
   normalizeResolvedPath,
   normalizeDatasetPathForJob,
   parseStoredJsonObject,
+  pathWithinAllowedRoots,
   pathWithinAnyModelRoot,
   readJsonFileIfExists,
   readJsonObjectIfExists,
