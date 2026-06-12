@@ -153,6 +153,6 @@ const server = http.createServer(async (req, res) => {
   send(res, 404, { detail: `Not found: ${method} ${urlPath}` });
 });
 
-server.listen(9099, () => {
+server.listen(9099, "127.0.0.1", () => {
   console.log("[mock-airflow] running on http://localhost:9099");
 });

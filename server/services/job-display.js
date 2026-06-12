@@ -27,6 +27,14 @@ function createJobDisplayService(deps) {
     return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
   }
 
+  function appendJobIdSuffix(name, jobId = null) {
+    const trimmed = String(name || "").trim();
+    const normalizedJobId = Number(jobId);
+    if (!trimmed || !Number.isInteger(normalizedJobId) || normalizedJobId <= 0) return trimmed;
+    const suffix = `_${normalizedJobId}`;
+    return trimmed.endsWith(suffix) ? trimmed : `${trimmed}${suffix}`;
+  }
+
   function friendlyModelTypeName(modelType) {
     const normalized = normalizeLabelToken(modelType);
     if (!normalized) return "";
@@ -153,7 +161,7 @@ function createJobDisplayService(deps) {
 
     const cfg = job.model_path ? loadModelConfig(job.model_path) : null;
     const typeLabel = friendlyModelTypeName(cfg?.model_type || cfg?.name || job.model_type || "");
-    if (typeLabel) return typeLabel;
+    if (typeLabel) return normalizeLabelToken(job.type) === "pipeline" ? typeLabel : appendJobIdSuffix(typeLabel, job.id);
 
     if (normalizeLabelToken(job.type) === "pipeline") {
       return normalizeJobTypeLabel(job.type);
@@ -161,10 +169,10 @@ function createJobDisplayService(deps) {
 
     if (cfg?.name) {
       const resolvedCfgName = String(cfg.name).trim();
-      if (resolvedCfgName) return resolvedCfgName;
+      if (resolvedCfgName) return appendJobIdSuffix(resolvedCfgName, job.id);
     }
 
-    return String(job.model_name || "").trim();
+    return appendJobIdSuffix(String(job.model_name || "").trim(), job.id);
   }
 
   function resolveJobDisplayId(job = null) {
