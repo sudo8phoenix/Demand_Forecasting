@@ -245,6 +245,14 @@ function looksLikeMetricValueName(value) {
   return /^[-+]?\d+(?:\.\d+)?$/.test(String(value || "").trim());
 }
 
+function appendJobIdSuffix(name, jobId = null) {
+  const trimmed = String(name || "").trim();
+  const normalizedJobId = Number(jobId);
+  if (!trimmed || !Number.isInteger(normalizedJobId) || normalizedJobId <= 0) return trimmed;
+  const suffix = `_${normalizedJobId}`;
+  return trimmed.endsWith(suffix) ? trimmed : `${trimmed}${suffix}`;
+}
+
 function modelNameFromPath(modelPath) {
   if (!modelPath) return "";
   const cfg = loadModelConfig(modelPath);
@@ -264,6 +272,12 @@ function repairMetricModelName(modelName, jobId = null, fallbackPath = "") {
     if (fromPath) return fromPath;
   }
   return modelName;
+}
+
+function resolvedDisplayModelName(modelName, jobId = null, fallbackPath = "") {
+  const repaired = repairMetricModelName(modelName, jobId, fallbackPath);
+  if (looksLikeMetricValueName(repaired)) return repaired;
+  return appendJobIdSuffix(repaired, jobId);
 }
 
 function isAirflowBackedJob(job = null) {
@@ -337,7 +351,7 @@ async function syncAirflowBackedJob(job) {
 }
 
 function recordAccuracy(modelName, datasetName, smape, wape, rmse, jobId, trainJobId = null) {
-  modelName = repairMetricModelName(modelName, jobId);
+  modelName = resolvedDisplayModelName(modelName, jobId);
   dbInsert(
     `INSERT INTO accuracy (model_name, dataset_name, smape, wape, rmse, job_id, train_job_id, recorded_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -897,6 +911,7 @@ jobRunnerService = createJobRunnerService({
   repairMetricModelName,
   resolveActualModelName,
   resolveActualModelNameFromLog,
+  resolvedDisplayModelName,
   safeDatasetDirName,
   writeLog,
   writeLogMinio,
@@ -986,6 +1001,7 @@ module.exports = {
   resolveActualModelName,
   resolveActualModelNameFromLog,
   repairMetricModelName,
+  resolvedDisplayModelName,
   enrichJob,
   isAirflowBackedJob,
   parseAirflowJobMeta,

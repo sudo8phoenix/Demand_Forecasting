@@ -5,6 +5,7 @@ logs/
 data/
 experiments/
 airflow-launcher/dags/
+m5_runs/
 .git/
 .env
 jobs.db

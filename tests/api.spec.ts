@@ -1395,13 +1395,13 @@ test.describe('Display name resolution', () => {
   test('GET /api/jobs surfaces a friendly unsaved model label, then a saved model label after save-model', async () => {
     const unsavedDetail = await get(`/api/jobs/${jobId}`);
     expect(unsavedDetail.status).toBe(200);
-    expect((unsavedDetail.body as Record<string, unknown>).display_model_name).toBe('LightGBM');
+    expect((unsavedDetail.body as Record<string, unknown>).display_model_name).toBe(`LightGBM_${jobId}`);
 
     const unsavedList = await get('/api/jobs');
     expect(unsavedList.status).toBe(200);
     const jobs = (unsavedList.body as Record<string, unknown>).jobs as Array<Record<string, unknown>>;
     const jobRow = jobs.find(row => row.id === jobId);
-    expect(jobRow?.display_model_name).toBe('LightGBM');
+    expect(jobRow?.display_model_name).toBe(`LightGBM_${jobId}`);
 
     const saveName = `Saved Friendly ${Date.now()}`;
     const saveRes = await post(`/api/jobs/${jobId}/save-model`, { name: saveName });
