@@ -25,6 +25,7 @@ function createJobRunnerService(deps) {
     repairMetricModelName,
     resolveActualModelName,
     resolveActualModelNameFromLog,
+    resolvedDisplayModelName,
     safeDatasetDirName,
     logPath,
     writeLog,
@@ -256,7 +257,7 @@ function createJobRunnerService(deps) {
         writeLogMinio(jobId, `\n[DONE] Duration: ${fmtMs(duration_ms)}\n`);
         const logText = fs.existsSync(lp) ? fs.readFileSync(lp, "utf8") : "";
         const finalModelName = resolveActualModelNameFromLog(type, logText, resolvedModelName, cwd);
-        const displayModelName = repairMetricModelName(finalModelName, jobId, meta.modelPath);
+        const displayModelName = resolvedDisplayModelName(finalModelName, jobId, meta.modelPath);
         dbRun(`UPDATE jobs SET status="done", model_name=?, exit_code=0, ended_at=?, duration_ms=? WHERE id=?`, [displayModelName, endedAt, duration_ms, jobId]);
 
         if (type === "train") {
@@ -305,12 +306,12 @@ function createJobRunnerService(deps) {
         }
       } else if (code !== null) {
         const reason = `Exited with code ${code}`;
-        const displayModelName = repairMetricModelName(resolvedModelName, jobId, meta.modelPath);
+        const displayModelName = resolvedDisplayModelName(resolvedModelName, jobId, meta.modelPath);
         dbRun(`UPDATE jobs SET status='failed', model_name=?, exit_code=?, fail_reason=?, ended_at=?, duration_ms=? WHERE id=?`, [displayModelName, code, reason, endedAt, duration_ms, jobId]);
         writeLog(lp, `\n[ERROR] ${reason}. Duration: ${fmtMs(duration_ms)}\n`);
         writeLogMinio(jobId, `\n[ERROR] ${reason}. Duration: ${fmtMs(duration_ms)}\n`);
       } else {
-        const displayModelName = repairMetricModelName(resolvedModelName, jobId, meta.modelPath);
+        const displayModelName = resolvedDisplayModelName(resolvedModelName, jobId, meta.modelPath);
         dbRun(`UPDATE jobs SET status='cancelled', model_name=?, ended_at=?, duration_ms=? WHERE id=?`, [displayModelName, endedAt, duration_ms, jobId]);
         writeLog(lp, `\n[CANCELLED] Duration: ${fmtMs(duration_ms)}\n`);
         writeLogMinio(jobId, `\n[CANCELLED] Duration: ${fmtMs(duration_ms)}\n`);
