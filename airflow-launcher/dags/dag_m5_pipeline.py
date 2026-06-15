@@ -44,6 +44,19 @@ def _resolve_launcher_job_id(dag_id: str, dag_run_id: str) -> int | None:
         return None
 
 
+def _append_chronos_args(args: list[str], ctx) -> None:
+    for key, flag in [
+        ("chronos_model_path", "--chronos-model-path"),
+        ("chronos_context_days", "--chronos-context-days"),
+        ("chronos_series_batch_size", "--chronos-series-batch-size"),
+        ("chronos_device", "--chronos-device"),
+        ("prediction_length", "--prediction-length"),
+    ]:
+        value = _conf(ctx, key, "")
+        if value != "":
+            args.extend([flag, value])
+
+
 def _run_m5(command: str, **ctx) -> None:
     run_id = _conf(ctx, "run_id", ctx["dag_run"].run_id.replace(":", "_").replace("+", "_"))
     max_train_rows_default = "2000000" if command == "train" else "0"
@@ -70,6 +83,7 @@ def _run_m5(command: str, **ctx) -> None:
         "--transform-chunk-series",
         _conf(ctx, "transform_chunk_series", "500"),
     ]
+    _append_chronos_args(args, ctx)
     
     if _conf(ctx, "learning_rate"):
         args.extend(["--learning-rate", _conf(ctx, "learning_rate")])
@@ -132,6 +146,21 @@ def _run_m5(command: str, **ctx) -> None:
                         print(f"[m5_airflow] Posted forecast.png to {LAUNCHER_URL}/api/jobs/{job_id}/forecast.png")
                     else:
                         print(f"[m5_airflow] Could not fetch forecast.png from container: {cat_res.stderr}")
+                    predictions_path = f"{artifact_dir}/predictions.csv"
+                    print(f"[m5_airflow] reading predictions from {predictions_path}")
+                    pred_res = subprocess.run([
+                        "docker", "exec", LAUNCHER_CONTAINER, "cat", predictions_path
+                    ], capture_output=True, check=False)
+                    if pred_res.returncode == 0 and pred_res.stdout:
+                        requests.post(
+                            f"{LAUNCHER_URL}/api/jobs/{job_id}/predictions.csv",
+                            data=pred_res.stdout,
+                            headers={"Content-Type": "text/csv"},
+                            timeout=10,
+                        )
+                        print(f"[m5_airflow] Posted predictions.csv to {LAUNCHER_URL}/api/jobs/{job_id}/predictions.csv")
+                    else:
+                        print(f"[m5_airflow] Could not fetch predictions.csv from container: {pred_res.stderr}")
             except Exception as exc:
                 print(f"[m5_airflow] Could not post metrics/image: {exc}")
 

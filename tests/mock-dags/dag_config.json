@@ -2,5 +2,9 @@
   "launcher_pipeline": {
     "schedule": "0 8 * * *",
     "description": "Launcher pipeline"
+  },
+  "m5_inference": {
+    "schedule": null,
+    "description": "M5 bundle ETL -> contract validation -> infer"
   }
 }

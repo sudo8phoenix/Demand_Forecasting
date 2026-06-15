@@ -16,6 +16,13 @@ const DAGS = {
     description:       "Builds dataset, trains model, runs inference, records accuracy metrics",
     tags:              [{ name: "launcher" }, { name: "timeseries" }],
   },
+  m5_inference: {
+    dag_id:            "m5_inference",
+    is_paused:         false,
+    schedule_interval: null,
+    description:       "M5 bundle ETL -> contract validation -> infer",
+    tags:              [{ name: "launcher" }, { name: "m5" }, { name: "inference" }],
+  },
 };
 
 // In-memory DAG runs
@@ -28,6 +35,7 @@ const DAG_RUNS = {
     end_date:   "2026-05-13T09:35:12+00:00",
     conf:       {},
   }],
+  m5_inference: [],
 };
 
 let runCounter = 1;

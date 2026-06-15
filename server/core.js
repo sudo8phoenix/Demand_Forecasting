@@ -340,7 +340,8 @@ async function syncAirflowBackedJob(job) {
       [status, startedAt, endedAt, durationMs, failReason, job.id]
     );
     
-    if (status === "done") {
+    const isChronosZeroShot = String(meta?.conf?.model_type || meta?.model_type || "").trim() === "chronos_2";
+    if (status === "done" && !isChronosZeroShot) {
       console.log(`[airflow] job ${job.id} (${meta.dag_id}) completed — use POST /api/jobs/${job.id}/save-model to register the artifact.`);
     }
     
@@ -520,60 +521,67 @@ async function minioListObjects(bucket, prefix) {
 
 async function reconcileForecastArtifacts() {
   const objects = await minioListObjects(BUCKETS.outputs, "job_");
-  const forecastObjects = objects.filter((obj) => /^job_\d+\/forecast\.png$/i.test(obj.name || ""));
+  const artifactTypes = [
+    { kind: "forecast", pattern: /^job_\d+\/forecast\.png$/i, mimeType: "image/png", sourceFilename: "forecast.png" },
+    { kind: "predictions", pattern: /^job_\d+\/predictions\.csv$/i, mimeType: "text/csv", sourceFilename: "predictions.csv" },
+  ];
   let repaired = 0;
   let removed = 0;
 
-  for (const obj of forecastObjects) {
-    const match = String(obj.name || "").match(/^job_(\d+)\/forecast\.png$/i);
-    if (!match) continue;
-    const jobId = parseInt(match[1], 10);
-    if (!Number.isFinite(jobId)) continue;
+  for (const type of artifactTypes) {
+    const matchingObjects = objects.filter((obj) => type.pattern.test(String(obj.name || "")));
+    for (const obj of matchingObjects) {
+      const match = String(obj.name || "").match(/^job_(\d+)\/[^/]+$/i);
+      if (!match) continue;
+      const jobId = parseInt(match[1], 10);
+      if (!Number.isFinite(jobId)) continue;
 
-    const existing = dbGet(`SELECT id FROM forecast_artifacts WHERE job_id = ? AND artifact_kind = ?`, [jobId, "forecast"]);
-    if (existing) continue;
+      const existing = dbGet(`SELECT id FROM forecast_artifacts WHERE job_id = ? AND artifact_kind = ?`, [jobId, type.kind]);
+      if (existing) continue;
 
-    const job = dbGet(`SELECT id, type, model_name, model_path, dataset, status FROM jobs WHERE id = ?`, [jobId]);
-    if (!job) {
-      try {
-        await minioClient.removeObject(BUCKETS.outputs, obj.name);
-        removed += 1;
-        console.warn(`[artifact] removed orphan forecast object without job row: ${obj.name}`);
-      } catch (e) {
-        console.warn(`[artifact] could not remove orphan forecast object ${obj.name}: ${e.message}`);
+      const job = dbGet(`SELECT id, type, model_name, model_path, dataset, status FROM jobs WHERE id = ?`, [jobId]);
+      if (!job) {
+        try {
+          await minioClient.removeObject(BUCKETS.outputs, obj.name);
+          removed += 1;
+          console.warn(`[artifact] removed orphan ${type.kind} object without job row: ${obj.name}`);
+        } catch (e) {
+          console.warn(`[artifact] could not remove orphan ${type.kind} object ${obj.name}: ${e.message}`);
+        }
+        continue;
       }
-      continue;
-    }
 
-    let sha256 = "";
-    try {
-      sha256 = await minioObjectSha256(BUCKETS.outputs, obj.name);
-    } catch (e) {
-      console.warn(`[artifact] could not hash ${obj.name} during reconciliation: ${e.message}`);
-    }
+      let sha256 = "";
+      try {
+        sha256 = await minioObjectSha256(BUCKETS.outputs, obj.name);
+      } catch (e) {
+        console.warn(`[artifact] could not hash ${obj.name} during reconciliation: ${e.message}`);
+      }
 
-    dbRun(
-      `INSERT OR REPLACE INTO forecast_artifacts
-        (job_id, job_type, model_name, model_path, dataset_name, artifact_kind,
-         source_filename, storage_bucket, storage_key, mime_type, size_bytes, sha256, created_at)
-       VALUES (?, ?, ?, ?, ?, 'forecast', ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        jobId,
-        job.type || "",
-        job.model_name || "",
-        job.model_path || "",
-        job.dataset || "",
-        path.basename(obj.name),
-        BUCKETS.outputs,
-        obj.name,
-        "image/png",
-        Number.isFinite(obj.size) ? obj.size : null,
-        sha256,
-        Date.now(),
-      ]
-    );
-    repaired += 1;
-    console.warn(`[artifact] repaired missing forecast artifact row for job ${jobId} from ${obj.name} (job status=${job.status || "unknown"})`);
+      dbRun(
+        `INSERT OR REPLACE INTO forecast_artifacts
+          (job_id, job_type, model_name, model_path, dataset_name, artifact_kind,
+           source_filename, storage_bucket, storage_key, mime_type, size_bytes, sha256, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          jobId,
+          job.type || "",
+          job.model_name || "",
+          job.model_path || "",
+          job.dataset || "",
+          type.kind,
+          type.sourceFilename,
+          BUCKETS.outputs,
+          obj.name,
+          type.mimeType,
+          Number.isFinite(obj.size) ? obj.size : null,
+          sha256,
+          Date.now(),
+        ]
+      );
+      repaired += 1;
+      console.warn(`[artifact] repaired missing ${type.kind} artifact row for job ${jobId} from ${obj.name} (job status=${job.status || "unknown"})`);
+    }
   }
 
   if (repaired || removed) {

@@ -715,7 +715,11 @@
                 <option value="hist_gradient_boosting">Hist Gradient Boosting</option>
                 <option value="xgboost">XGBoost</option>
                 <option value="random_forest">Random Forest</option>
+                <option value="chronos_2">Chronos-2 Zero-Shot</option>
               </select>
+              <div id="chronos-zero-shot-note" style="display:none;font-family:'DM Mono',monospace;font-size:11px;color:var(--text-muted);line-height:1.5;margin-top:-4px;margin-bottom:10px">
+                Training not required. Chronos-2 zero-shot evaluates the M5 bundle and cannot be saved as a trained model.
+              </div>
             </div>
 
             <div id="model-select-container">
@@ -837,6 +841,7 @@
               Preview the generated forecast here. Save the model only if this output looks right.
             </div>
             <img id="forecast-img" class="forecast-img" alt="forecast"/>
+            <div id="forecast-artifacts" style="display:flex;flex-wrap:wrap;gap:8px;padding:0 14px 14px 14px"></div>
           </div>
         </div>
       </div>
@@ -1272,6 +1277,70 @@ function isM5BundleDataset(dataset){
   return false;
 }
 
+function isChronosFreshModelType(){
+  return (document.getElementById("fresh-model-type")?.value || "") === "chronos_2";
+}
+
+function isChronosZeroShotJob(job){
+  try{
+    const raw = job?.extra_args;
+    if(!raw) return false;
+    const meta = typeof raw === "string" ? JSON.parse(raw) : raw;
+    const conf = meta?.conf && typeof meta.conf === "object" ? meta.conf : meta || {};
+    return String(conf.model_type || meta?.model_type || "").trim() === "chronos_2";
+  }catch(_){
+    return false;
+  }
+}
+
+function isChronosZeroShotModel(model){
+  if(!model) return false;
+  const meta = model.artifact_metadata && typeof model.artifact_metadata === "object" ? model.artifact_metadata : {};
+  const sourceModelPath = String(meta.source_model_path || model.source_model_path || "").trim().toLowerCase();
+  const sourceModelName = String(meta.source_model_name || model.source_model_name || model.name || "").trim().toLowerCase();
+  const modelName = String(model.name || "").trim().toLowerCase();
+  return sourceModelPath === "airflow://m5_inference" && (
+    sourceModelName.includes("chronos") ||
+    modelName.includes("chronos")
+  );
+}
+
+function applyFreshModelTypeState(){
+  const pMode = document.getElementById("pipeline-mode");
+  const trainOpt = pMode?.querySelector('option[value="train"]');
+  const infOpt = pMode?.querySelector('option[value="inference"]');
+  const note = document.getElementById("chronos-zero-shot-note");
+  const isChronos = isChronosFreshModelType();
+
+  if (pMode) {
+    if (isChronos) {
+      pMode.value = "inference";
+      if (trainOpt) {
+        trainOpt.disabled = true;
+        trainOpt.style.display = "none";
+      }
+      if (infOpt) {
+        infOpt.disabled = false;
+        infOpt.style.display = "";
+      }
+    } else {
+      pMode.value = "train";
+      if (trainOpt) {
+        trainOpt.disabled = false;
+        trainOpt.style.display = "";
+      }
+      if (infOpt) {
+        infOpt.disabled = true;
+        infOpt.style.display = "none";
+      }
+    }
+  }
+
+  if (note) note.style.display = isChronos ? "" : "none";
+  document.getElementById("model-name").textContent = isChronos ? "Chronos-2 Zero-Shot" : "Fresh Model";
+  syncButtons();
+}
+
 // ── button state ──────────────────────────────────────────────────────────────
 function syncButtons(){
   const t=document.getElementById("btn-train"),r=document.getElementById("btn-run"),c=document.getElementById("btn-cancel"),p=document.getElementById("btn-pipeline");
@@ -1280,19 +1349,16 @@ function syncButtons(){
   const isM5Bundle=isM5BundleDataset(selectedDataset);
   const sourceVal = document.getElementById("model-source-sel")?.value;
   const isFresh = sourceVal === "fresh";
+  const isChronos = isFresh && isChronosFreshModelType();
   const canStart=modelValid&&modelPreflightOk;
   const canPipeline=(isM5Bundle || isFresh) ? !!selectedDatasetId : canStart;
   if(isNew){t.style.display="";r.style.display="";c.style.display="none";t.disabled=!canStart;r.disabled=!canStart;p.disabled=!canPipeline}
   else if(isRunning){t.style.display="none";r.style.display="none";c.style.display="";c.disabled=false}
   else{t.style.display="none";r.style.display="none";c.style.display="none"}
-  const m5Row = document.getElementById("m5-hyperparams-row");
   const mode = document.getElementById("pipeline-mode")?.value || "train";
+  const m5Row = document.getElementById("m5-hyperparams-row");
   if(m5Row) {
-    if (mode === "inference") {
-      m5Row.style.display = "none";
-    } else {
-      m5Row.style.display = (isNew && (isM5Bundle || isFresh)) ? "flex" : "none";
-    }
+    m5Row.style.display = (isNew && (isM5Bundle || isFresh) && mode !== "inference" && !isChronos) ? "flex" : "none";
   }
 }
 
@@ -1324,8 +1390,11 @@ async function pollJob(){
       document.getElementById("metrics-strip").classList.add("show");
       if(jobRes.fail_reason&&jobRes.status!=="done"){document.getElementById("metric-fail").textContent=jobRes.fail_reason;document.getElementById("metric-fail-wrap").style.display=""}
       document.getElementById("readonly-banner").classList.add("show");
-      if(jobRes.status==="done") tryLoadForecast(id);
-      if(jobRes.status==="done" && ["train","pipeline"].includes(jobRes.type)){
+      if(jobRes.status==="done"){
+        tryLoadForecast(id);
+        loadForecastArtifacts(id);
+      }
+      if(jobRes.status==="done" && ["train","pipeline"].includes(jobRes.type) && !isChronosZeroShotJob(jobRes)){
         const savePanel=document.getElementById("save-model-panel");
         const successEl=document.getElementById("save-model-success");
         if(savePanel && successEl.style.display==="none") savePanel.style.display="";
@@ -1682,18 +1751,7 @@ window.onModelSourceChange = async function() {
     document.getElementById("btn-pipeline").disabled = false;
     document.getElementById("btn-train").disabled = true;
     document.getElementById("btn-run").disabled = true;
-    
-    const pMode = document.getElementById("pipeline-mode");
-    if (pMode) {
-      pMode.value = "train";
-      const infOpt = pMode.querySelector('option[value="inference"]');
-      if (infOpt) {
-        infOpt.disabled = true;
-        infOpt.style.display = "none";
-      }
-    }
 
-    
     const datasets=await fetch(`${BACKEND}/api/datasets`).then(r=>r.json());
     datasetsCache=datasets;
     
@@ -1704,7 +1762,11 @@ window.onModelSourceChange = async function() {
       datasetSel.setItems([],"— no datasets —");
       datasetSel.setDisabled(true);
     }
-    document.getElementById("model-name").textContent = "Fresh Model";
+    const pMode = document.getElementById("pipeline-mode");
+    if (pMode) {
+      pMode.value = "train";
+    }
+    applyFreshModelTypeState();
   } else {
     mc.style.display = "block";
     fc.style.display = "none";
@@ -1724,6 +1786,11 @@ window.onModelSourceChange = async function() {
         infOpt.disabled = false;
         infOpt.style.display = "";
       }
+      const trainOpt = pMode.querySelector('option[value="train"]');
+      if (trainOpt) {
+        trainOpt.disabled = false;
+        trainOpt.style.display = "";
+      }
     }
   }
   
@@ -1736,6 +1803,7 @@ window.onFreshModelTypeChange = function() {
   const text = sel.options[sel.selectedIndex].text;
   const label = document.getElementById("m5-hyperparams-label");
   if (label) label.textContent = `M5 Hyperparameters (${text})`;
+  applyFreshModelTypeState();
 }
 
 function resetRequirements(){
@@ -1973,7 +2041,43 @@ function tryLoadForecast(jobId, attempt = 0){
   };
   img.src=url;
 }
-function clearForecast(){ stopForecastRetry(); const panel=document.getElementById('forecast-panel'),img=document.getElementById('forecast-img'); panel.classList.remove('show'); img.removeAttribute('src') }
+async function loadForecastArtifacts(jobId){
+  const el = document.getElementById("forecast-artifacts");
+  if (!el) return;
+  if (!jobId) {
+    el.innerHTML = "";
+    return;
+  }
+  try{
+    const data = await fetch(`${BACKEND}/api/jobs/${jobId}/forecast-artifacts`).then(r=>r.json());
+    const artifacts = Array.isArray(data.artifacts) ? data.artifacts : [];
+    if(!artifacts.length){
+      el.innerHTML = '<span style="font-family:\'DM Mono\',monospace;font-size:11px;color:var(--text-muted)">No downloadable artifacts yet.</span>';
+      return;
+    }
+    const order = { forecast: 0, predictions: 1 };
+    el.innerHTML = artifacts
+      .slice()
+      .sort((a,b)=> (order[a.artifact_kind] ?? 99) - (order[b.artifact_kind] ?? 99))
+      .map(a=>{
+        const kind = String(a.artifact_kind || "").toLowerCase();
+        const href = kind === "predictions"
+          ? `${BACKEND}/api/jobs/${jobId}/predictions.csv`
+          : `${BACKEND}/api/jobs/${jobId}/forecast.png`;
+        const label = kind === "predictions" ? "Predictions CSV" : "Forecast PNG";
+        return `<a class="mvp-dl-btn" href="${href}" download>${esc(label)}</a>`;
+      }).join("");
+  }catch(_){
+    el.innerHTML = '<span style="font-family:\'DM Mono\',monospace;font-size:11px;color:var(--text-muted)">No downloadable artifacts yet.</span>';
+  }
+}
+function clearForecast(){
+  stopForecastRetry();
+  const panel=document.getElementById('forecast-panel'),img=document.getElementById('forecast-img'),artifacts=document.getElementById('forecast-artifacts');
+  panel.classList.remove('show');
+  img.removeAttribute('src');
+  if (artifacts) artifacts.innerHTML = "";
+}
 
 // ── view switching ────────────────────────────────────────────────────────────
 const VIEW_TITLES={list:'Job History',job:'Launcher',models:'Models',datasets:'Datasets',schedules:'Schedules',pipeline:'Accuracy Records',publish:'Publish'};
@@ -2076,7 +2180,8 @@ async function loadJobDetail(jobId){
     ]);
     const matchingModel=(Array.isArray(models)?models:[]).find(m=>m.path===job.model_path||m.name===job.display_model_name||m.name===job.model_name);
     const displayModelName=job.display_model_name||matchingModel?.name||job.model_name||"—";
-    resetSaveModelPanel(job.status==="done" ? displayModelName : "");
+    const chronosZeroShot = isChronosZeroShotJob(job);
+    resetSaveModelPanel(job.status==="done" && !chronosZeroShot ? displayModelName : "");
     modelSel.setItems([],displayModelName); modelSel.setLabelText(displayModelName);
     datasetSel.setItems([],job.dataset||"—"); datasetSel.setLabelText(job.dataset||"—");
     document.getElementById('extra-args').value=job.extra_args||'';
@@ -2116,13 +2221,18 @@ async function loadJobDetail(jobId){
     else{
       document.getElementById('readonly-banner').classList.add('show');
       stopPoller();
-      job.status==="done"?tryLoadForecast(jobId):clearForecast();
+      if(job.status==="done"){
+        tryLoadForecast(jobId);
+        loadForecastArtifacts(jobId);
+      } else {
+        clearForecast();
+      }
       // Show Save Model panel for completed train/pipeline jobs
       const savePanel=document.getElementById("save-model-panel");
       const successEl=document.getElementById("save-model-success");
       const errorEl=document.getElementById("save-model-error");
       if(savePanel){
-        if(job.status==="done" && ["train","pipeline"].includes(job.type) && successEl.style.display==="none"){
+        if(job.status==="done" && ["train","pipeline"].includes(job.type) && !chronosZeroShot && successEl.style.display==="none"){
           savePanel.style.display="";
           errorEl.style.display="none";
         } else {
@@ -2180,6 +2290,8 @@ document.getElementById("btn-pipeline").addEventListener("click",async()=>{
     const isM5Bundle=isM5BundleDataset(selectedDataset);
     const sourceVal = document.getElementById("model-source-sel")?.value;
     const isFresh = sourceVal === "fresh";
+    const freshModelType = document.getElementById("fresh-model-type")?.value || "hist_gradient_boosting";
+    const isChronosFresh = isFresh && freshModelType === "chronos_2";
     const useM5Pipeline = isM5Bundle || isFresh;
     const endpoint=useM5Pipeline?'/api/m5/trigger':'/api/pipeline';
     if(!useM5Pipeline&&(!modelValid||!selectedModelId)){toast("error","Select a model",""); btn.disabled=false; btn.textContent="⬡ Pipeline"; return;}
@@ -2187,18 +2299,33 @@ document.getElementById("btn-pipeline").addEventListener("click",async()=>{
     const body=useM5Pipeline
       ? {
           datasetId:selectedDatasetId,
-          modelId:selectedModelId,
+          modelId:isChronosFresh ? undefined : selectedModelId,
           runId:`m5_${Date.now()}`,
-          modelName: selectedModel?.name,
-          modelType: sourceVal === "fresh" ? (document.getElementById("fresh-model-type")?.value || "hist_gradient_boosting") : undefined,
-          conf: {
-            learning_rate: document.getElementById("m5-lr")?.value,
-            n_estimators: document.getElementById("m5-nest")?.value,
-            num_leaves: document.getElementById("m5-leaves")?.value,
-            max_depth: document.getElementById("m5-depth")?.value,
-            mode,
-            model_type: sourceVal === "fresh" ? (document.getElementById("fresh-model-type")?.value || "hist_gradient_boosting") : undefined,
-          }
+          modelName: isChronosFresh ? "Chronos-2 Zero-Shot" : selectedModel?.name,
+          modelType: sourceVal === "fresh" ? freshModelType : undefined,
+          chronosModelPath: isChronosFresh ? (document.getElementById("chronos-model-path")?.value || undefined) : undefined,
+          chronosContextDays: isChronosFresh ? (document.getElementById("chronos-context-days")?.value || undefined) : undefined,
+          chronosSeriesBatchSize: isChronosFresh ? (document.getElementById("chronos-series-batch-size")?.value || undefined) : undefined,
+          chronosDevice: isChronosFresh ? (document.getElementById("chronos-device")?.value || undefined) : undefined,
+          predictionLength: isChronosFresh ? 28 : undefined,
+          conf: isChronosFresh
+            ? {
+                mode,
+                model_type: freshModelType,
+                chronos_model_path: document.getElementById("chronos-model-path")?.value || undefined,
+                chronos_context_days: document.getElementById("chronos-context-days")?.value || undefined,
+                chronos_series_batch_size: document.getElementById("chronos-series-batch-size")?.value || undefined,
+                chronos_device: document.getElementById("chronos-device")?.value || undefined,
+                prediction_length: 28,
+              }
+            : {
+                learning_rate: document.getElementById("m5-lr")?.value,
+                n_estimators: document.getElementById("m5-nest")?.value,
+                num_leaves: document.getElementById("m5-leaves")?.value,
+                max_depth: document.getElementById("m5-depth")?.value,
+                mode,
+                model_type: sourceVal === "fresh" ? freshModelType : undefined,
+              }
         }
       : {modelId:selectedModelId,datasetId:selectedDatasetId||undefined,mode};
     const res=await fetch(`${BACKEND}${endpoint}`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
@@ -2654,9 +2781,11 @@ function renderPhTable(rows){
     const jobId=r.job_display_id||linkedJobId;
     const jobPill=jobId?`<span class="job-pill ${jobClass}" onclick="event.stopPropagation();showView('job',${linkedJobId})">${jobLabel} #${jobId}</span>`:'<span style="color:var(--text-dim);font-size:10px">—</span>';
     const modelObj=modelsCache.find(m=>m.name===modelName||m.name===r.model_name);
-    const pubBtn=modelObj
+    const pubBtn=modelObj && !isChronosZeroShotModel(modelObj)
       ?`<button class="btn-pub-row" onclick="openRowPublishModal(${modelObj.id},'${escAttr(modelName)}',${linkedJobId||'null'},${wapePct!=null?wapePct.toFixed(2):'null'})">↑ Publish</button>`
-      :`<span style="font-family:'DM Mono',monospace;font-size:10px;color:var(--text-dim)">—</span>`;
+      :modelObj && isChronosZeroShotModel(modelObj)
+        ?`<span style="font-family:'DM Mono',monospace;font-size:10px;color:var(--text-dim)">Chronos zero-shot not publishable</span>`
+        :`<span style="font-family:'DM Mono',monospace;font-size:10px;color:var(--text-dim)">—</span>`;
     return `<tr>
       <td style="color:var(--text-dim)">${r.id}</td>
       <td style="color:var(--text)">${esc(modelName)}</td>
@@ -2816,6 +2945,13 @@ function openRowPublishModal(modelId, modelName, jobId, wapePct){
 async function confirmRowPublish(){
   if(!rowPublishContext) return;
   const {modelId,modelName,jobId,wapePct}=rowPublishContext;
+  const selectedModel=modelsCache.find(m=>String(m.id)===String(modelId));
+  if(selectedModel && isChronosZeroShotModel(selectedModel)){
+    const errEl=document.getElementById('pub-modal-error');
+    errEl.textContent='Chronos-2 zero-shot models cannot be published.';
+    errEl.style.display='block';
+    return;
+  }
   const tag=document.getElementById('pub-modal-tag').value.trim();
   const notes=document.getElementById('pub-modal-notes').value.trim();
   const btn=document.getElementById('pub-modal-confirm-btn');
@@ -2849,8 +2985,17 @@ async function populatePubModelDropdown(){
   const models=await fetch(`${BACKEND}/api/models`).then(r=>r.json());
   modelsCache=models;
   const sel=document.getElementById('pub-model-sel');
-  sel.innerHTML='<option value="">— select model —</option>'+models.map(m=>`<option value="${m.id}">${esc(m.name)}</option>`).join('');
-  if(pubModelId) sel.value=pubModelId;
+  const publishableModels=models.filter(m=>!isChronosZeroShotModel(m));
+  sel.innerHTML='<option value="">— select model —</option>'+publishableModels.map(m=>`<option value="${m.id}">${esc(m.name)}</option>`).join('');
+  if(pubModelId && publishableModels.some(m=>String(m.id)===String(pubModelId))){
+    sel.value=pubModelId;
+  } else {
+    pubModelId=null;
+  }
+  const summary=document.getElementById('versions-summary');
+  if(summary && models.length !== publishableModels.length){
+    summary.textContent='Chronos-2 zero-shot models are not publishable.';
+  }
 }
 
 function onPubModelChange(){
@@ -2967,6 +3112,14 @@ async function onPubJobLookup(){
 
 async function submitPublish(){
   if(!pubModelId){toast('error','Select a model','');return}
+  const selectedModel=modelsCache.find(m=>String(m.id)===String(pubModelId));
+  if(selectedModel && isChronosZeroShotModel(selectedModel)){
+    const errEl=document.getElementById('pub-form-error');
+    errEl.textContent='Chronos-2 zero-shot models cannot be published.';
+    errEl.style.display='block';
+    toast('error','Publish blocked','Chronos-2 zero-shot models cannot be published.');
+    return;
+  }
   const tag=document.getElementById('pub-tag-input').value.trim();
   const jobId=parseInt(document.getElementById('pub-job-input').value)||undefined;
   const notes=document.getElementById('pub-notes-input').value.trim();

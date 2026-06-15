@@ -5,7 +5,7 @@ const path = require("path");
 module.exports = function createM5Router(ctx = {}) {
   const core = ctx.core || require("../core");
   const router = express.Router();
-  const ALLOWED_MODEL_TYPES = new Set(["hist_gradient_boosting", "xgboost", "random_forest", "lightgbm"]);
+  const ALLOWED_MODEL_TYPES = new Set(["hist_gradient_boosting", "xgboost", "random_forest", "lightgbm", "chronos_2"]);
   const M5_WORK_DIR = process.env.M5_WORK_DIR || "/app/m5_runs";
 
   function parseJobRunId(jobId) {
@@ -88,23 +88,30 @@ module.exports = function createM5Router(ctx = {}) {
     try {
       const conf = { ...(req.body.conf || {}) };
       let selectedModel = null;
-      const mode = String(req.body.conf?.mode || conf.mode || "train").trim() || "train";
+      const requestedModelType = String(req.body.modelType || conf.model_type || "").trim();
+      const isChronosZeroShot = requestedModelType === "chronos_2";
+      let mode = String(req.body.conf?.mode || conf.mode || "train").trim() || "train";
+      if (isChronosZeroShot && mode === "train") mode = "inference";
       conf.mode = mode;
       if (mode === "inference") {
         const rawModelId = String(req.body.modelId || "").trim();
-        if (!rawModelId) return res.status(400).json({ error: "modelId is required for M5 inference" });
-        selectedModel = core.dbGet(`SELECT * FROM models WHERE id = ?`, [parseInt(rawModelId, 10)]);
-        if (!selectedModel) return res.status(404).json({ error: `Model not found: ${rawModelId}` });
-        if (!selectedModel.path) return res.status(404).json({ error: `Selected model artifact folder does not exist: ${selectedModel.path}` });
-        conf.model_name = selectedModel.name;
+        if (rawModelId) {
+          selectedModel = core.dbGet(`SELECT * FROM models WHERE id = ?`, [parseInt(rawModelId, 10)]);
+          if (!selectedModel) return res.status(404).json({ error: `Model not found: ${rawModelId}` });
+          if (!selectedModel.path) return res.status(404).json({ error: `Selected model artifact folder does not exist: ${selectedModel.path}` });
+          conf.model_name = selectedModel.name;
+        } else if (!isChronosZeroShot) {
+          return res.status(400).json({ error: "modelId is required for M5 inference" });
+        }
       } else if (req.body.modelId) {
         selectedModel = core.dbGet(`SELECT * FROM models WHERE id = ?`, [parseInt(req.body.modelId, 10)]);
         if (!selectedModel) return res.status(404).json({ error: `Model not found: ${req.body.modelId}` });
         if (!conf.model_name) conf.model_name = selectedModel.name;
-      } else if (req.body.modelName && !conf.model_name) {
-        conf.model_name = String(req.body.modelName).trim();
       }
-      const requestedModelType = String(req.body.modelType || conf.model_type || "").trim();
+      if (req.body.modelName && !conf.model_name) conf.model_name = String(req.body.modelName).trim();
+      if (isChronosZeroShot && !conf.model_name) {
+        conf.model_name = "Chronos-2 Zero-Shot";
+      }
       if (mode !== "inference" && !req.body.modelId) {
         if (!requestedModelType) {
           return res.status(400).json({ error: "modelType is required for fresh M5 runs" });
@@ -128,7 +135,7 @@ module.exports = function createM5Router(ctx = {}) {
       } else if (!conf.bundle_dir) {
         return res.status(400).json({ error: "datasetId, bundlePath, or conf.bundle_dir required" });
       }
-      if (mode === "inference" && selectedModel) {
+      if (mode === "inference" && selectedModel && !isChronosZeroShot) {
         const resolvedArtifact = resolveM5InferenceArtifact(selectedModel, conf.dataset_name || "");
         if (!resolvedArtifact) {
           return res.status(400).json({
@@ -140,6 +147,9 @@ module.exports = function createM5Router(ctx = {}) {
       const dagId = mode === "inference" ? "m5_inference" : "m5_pipeline_train";
       conf.run_id = String(req.body.runId || conf.run_id || `m5_${Date.now()}`);
       if (req.body.modelType && !conf.model_type) conf.model_type = req.body.modelType;
+      for (const key of ["chronos_model_path", "chronos_context_days", "chronos_series_batch_size", "chronos_device", "prediction_length"]) {
+        if (req.body[key] != null && conf[key] == null) conf[key] = req.body[key];
+      }
       if (req.body.maxTrainRows && !conf.max_train_rows) conf.max_train_rows = String(req.body.maxTrainRows);
       console.log(`[m5] trigger dag=${dagId} mode=${mode} model_type=${conf.model_type || "(default)"}`);
 
