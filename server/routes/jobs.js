@@ -80,6 +80,51 @@ module.exports = function createJobsRouter(ctx = {}) {
     return null;
   }
 
+  function isChronosZeroShotJob(job) {
+    const meta = parseJobExtraArgs(job);
+    const conf = meta?.conf && typeof meta.conf === "object" ? meta.conf : meta || {};
+    return String(conf.model_type || meta?.model_type || "").trim() === "chronos_2";
+  }
+
+  async function storeJobArtifact(req, res, artifactKind, sourceFilename, mimeType, objectName, defaultLabel) {
+    const id = parseInt(req.params.id, 10);
+    try {
+      const job = core.dbGet(`SELECT id, type, model_name, model_path, dataset FROM jobs WHERE id = ?`, [id]);
+      if (!job) return res.status(404).json({ error: "Not found" });
+      const payload = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body || "");
+      await core.minioPutBuffer(core.BUCKETS.outputs, objectName, payload);
+      const sha256 = require("crypto").createHash("sha256").update(payload).digest("hex");
+      try {
+        core.insertForecastArtifact({
+          jobId: id,
+          jobType: job.type || "",
+          modelName: job.model_name || "",
+          modelPath: job.model_path || "",
+          datasetName: job.dataset || "",
+          artifactKind,
+          sourceFilename,
+          storageBucket: core.BUCKETS.outputs,
+          storageKey: objectName,
+          mimeType,
+          sizeBytes: payload.length,
+          sha256,
+          createdAt: Date.now(),
+        });
+      } catch (e) {
+        try {
+          await core.getMinioClient().removeObject(core.BUCKETS.outputs, objectName);
+          console.warn(`[artifact] removed uploaded ${artifactKind} object after DB insert failure for job ${id}`);
+        } catch (cleanupErr) {
+          console.warn(`[artifact] failed to remove uploaded ${artifactKind} object after DB insert failure for job ${id}: ${cleanupErr.message}`);
+        }
+        throw e;
+      }
+      res.json({ ok: true, artifact_kind: artifactKind, label: defaultLabel });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  }
+
   router.post("/api/pipeline", async (req, res) => {
     const { modelId, datasetId, table = "energy_consumption", gluontsName = "electricity", mode = "train" } = req.body;
     if (!modelId) return res.status(400).json({ error: "modelId required" });
@@ -187,6 +232,11 @@ module.exports = function createJobsRouter(ctx = {}) {
 
     const job = core.dbGet(`SELECT * FROM jobs WHERE id = ?`, [id]);
     if (!job) return res.status(404).json({ error: "Job not found" });
+    if (isChronosZeroShotJob(job)) {
+      return res.status(400).json({
+        error: "Chronos-2 zero-shot M5 jobs do not create saveable trained model artifacts. Download the predictions artifact instead.",
+      });
+    }
     if (job.status !== "done") return res.status(400).json({ error: "Only completed jobs can be saved as models" });
     if (core.dbGet(`SELECT id FROM models WHERE name = ?`, [name])) {
       return res.status(409).json({ error: "Model name already exists" });
@@ -500,42 +550,7 @@ module.exports = function createJobsRouter(ctx = {}) {
 
   router.post("/api/jobs/:id/forecast.png", express.raw({ type: "image/png", limit: "10mb" }), async (req, res) => {
     const id = parseInt(req.params.id, 10);
-    try {
-      const job = core.dbGet(`SELECT id, type, model_name, model_path, dataset FROM jobs WHERE id = ?`, [id]);
-      if (!job) return res.status(404).json({ error: "Not found" });
-      const objectName = `job_${id}/forecast.png`;
-      const payload = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body || "");
-      await core.minioPutBuffer(core.BUCKETS.outputs, objectName, payload);
-      const sha256 = require("crypto").createHash("sha256").update(payload).digest("hex");
-      try {
-        core.insertForecastArtifact({
-          jobId: id,
-          jobType: job.type || "",
-          modelName: job.model_name || "",
-          modelPath: job.model_path || "",
-          datasetName: job.dataset || "",
-          artifactKind: "forecast",
-          sourceFilename: "forecast.png",
-          storageBucket: core.BUCKETS.outputs,
-          storageKey: objectName,
-          mimeType: "image/png",
-          sizeBytes: payload.length,
-          sha256,
-          createdAt: Date.now(),
-        });
-      } catch (e) {
-        try {
-          await core.getMinioClient().removeObject(core.BUCKETS.outputs, objectName);
-          console.warn(`[artifact] removed uploaded forecast object after DB insert failure for job ${id}`);
-        } catch (cleanupErr) {
-          console.warn(`[artifact] failed to remove uploaded forecast object after DB insert failure for job ${id}: ${cleanupErr.message}`);
-        }
-        throw e;
-      }
-      res.json({ ok: true });
-    } catch (err) {
-      res.status(500).json({ error: err.message });
-    }
+    return storeJobArtifact(req, res, "forecast", "forecast.png", "image/png", `job_${id}/forecast.png`, "forecast");
   });
 
   router.get("/api/jobs/:id/forecast.png", async (req, res) => {
@@ -549,6 +564,25 @@ module.exports = function createJobsRouter(ctx = {}) {
       return stream.pipe(res);
     } catch (_) {
       return res.status(404).json({ error: "Forecast image not found for this job" });
+    }
+  });
+
+  router.post("/api/jobs/:id/predictions.csv", express.raw({ type: "text/csv", limit: "10mb" }), async (req, res) => {
+    const id = parseInt(req.params.id, 10);
+    return storeJobArtifact(req, res, "predictions", "predictions.csv", "text/csv", `job_${id}/predictions.csv`, "predictions");
+  });
+
+  router.get("/api/jobs/:id/predictions.csv", async (req, res) => {
+    const id = parseInt(req.params.id);
+    try {
+      const artifact = core.getForecastArtifactForJob(id, "predictions");
+      if (!artifact) return res.status(404).json({ error: "Predictions file not found for this job" });
+      const stream = await core.minioGetObject(artifact.storage_bucket, artifact.storage_key);
+      res.setHeader("Content-Type", artifact.mime_type || "text/csv");
+      res.setHeader("Cache-Control", "no-store");
+      return stream.pipe(res);
+    } catch (_) {
+      return res.status(404).json({ error: "Predictions file not found for this job" });
     }
   });
 

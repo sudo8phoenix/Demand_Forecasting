@@ -13,7 +13,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { test, expect, Page } from '@playwright/test';
-import { get, post, del, sleep, cleanupDataset, cleanupModel } from './helpers';
+import { get, post, del, sleep, cleanupDataset, cleanupModel, uploadForecastArtifact } from './helpers';
 
 // ── Navigation helper ─────────────────────────────────────────────────────────
 
@@ -476,6 +476,131 @@ test.describe('UI — smoke suite', () => {
       await page.waitForTimeout(500);
       expect(getErrors()).toHaveLength(0);
     });
+  });
+});
+
+test.describe('Chronos zero-shot UI', () => {
+  let datasetId: number;
+  let datasetName: string;
+  let jobId: number;
+
+  test.beforeAll(async () => {
+    datasetName = `__ui_chronos_bundle_${Date.now()}`;
+    const res = await post('/api/datasets', {
+      name: datasetName,
+      path: path.join(process.cwd(), 'datasets', 'm5_bundle'),
+    });
+    expect(res.status).toBe(201);
+    datasetId = (res.body as Record<string, unknown>).id as number;
+  });
+
+  test.afterAll(async () => {
+    if (datasetId) await cleanupDataset(datasetId);
+  });
+
+  test('fresh Chronos selection shows the inference mode and hides tree hyperparameters', async ({ page }) => {
+    await page.goto('/');
+    await page.waitForLoadState('domcontentloaded');
+    await page.click('#view-list .btn-new');
+    await page.waitForFunction(() => document.querySelector('#view-job')?.classList.contains('active'));
+
+    await page.selectOption('#model-source-sel', 'fresh');
+    await page.selectOption('#fresh-model-type', 'chronos_2');
+
+    await expect(page.locator('#fresh-model-type')).toHaveValue('chronos_2');
+    await expect(page.locator('#pipeline-mode')).toHaveValue('inference');
+    await expect(page.locator('#m5-hyperparams-row')).toBeHidden();
+    await expect(page.locator('#chronos-zero-shot-note')).toBeVisible();
+    await expect(page.locator('#pipeline-mode option[value="train"]')).toBeHidden();
+  });
+
+  test('Chronos pipeline request sends zero-shot payload without tree hyperparameters', async ({ page }) => {
+    let capturedBody: unknown = null;
+    await page.goto('/');
+    await page.waitForLoadState('domcontentloaded');
+    await page.click('#view-list .btn-new');
+    await page.waitForFunction(() => document.querySelector('#view-job')?.classList.contains('active'));
+
+    await page.selectOption('#model-source-sel', 'fresh');
+    await page.selectOption('#fresh-model-type', 'chronos_2');
+    await page.waitForFunction(() => !document.querySelector('#dataset-trigger')?.disabled);
+
+    await page.route('**/api/m5/trigger', async (route) => {
+      const body = JSON.parse(route.request().postData() || '{}');
+      capturedBody = body;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          ok: true,
+          dag_id: 'm5_inference',
+          dag_run_id: 'manual__chronos',
+          conf: body.conf,
+          jobId: 12345,
+        }),
+      });
+    });
+
+    await page.click('#dataset-trigger');
+    await page.locator('#dataset-panel .cs-option', { hasText: datasetName }).click();
+    await page.click('#btn-pipeline');
+
+    const payload = capturedBody as Record<string, unknown>;
+    expect(payload.modelType).toBe('chronos_2');
+    expect(payload.modelId).toBeUndefined();
+    expect((payload.conf as Record<string, unknown>).model_type).toBe('chronos_2');
+    expect((payload.conf as Record<string, unknown>).learning_rate).toBeUndefined();
+    expect((payload.conf as Record<string, unknown>).n_estimators).toBeUndefined();
+    expect((payload.conf as Record<string, unknown>).num_leaves).toBeUndefined();
+    expect((payload.conf as Record<string, unknown>).max_depth).toBeUndefined();
+    expect((payload.conf as Record<string, unknown>).mode).toBe('inference');
+  });
+
+  test('completed Chronos jobs expose forecast and predictions artifact links', async ({ page }) => {
+    const triggerRes = await post('/api/m5/trigger', {
+      datasetId,
+      modelType: 'chronos_2',
+      modelName: 'Chronos-2 Zero-Shot',
+      conf: {
+        mode: 'train',
+        model_type: 'chronos_2',
+        chronos_model_path: 'amazon/chronos-2',
+        chronos_context_days: 84,
+        chronos_series_batch_size: 256,
+        chronos_device: 'cpu',
+      },
+    });
+    expect(triggerRes.status).toBe(200);
+    jobId = (triggerRes.body as Record<string, unknown>).jobId as number;
+
+    const job = await waitForJobDone(jobId);
+    expect(job.status).toBe('done');
+
+    await uploadForecastArtifact(jobId, Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+      0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+      0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41,
+      0x54, 0x78, 0x9c, 0x63, 0x60, 0x00, 0x00, 0x00,
+      0x02, 0x00, 0x01, 0xe5, 0x27, 0xd4, 0xa2, 0x00,
+      0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+      0x42, 0x60, 0x82,
+    ]));
+    await fetch(`http://localhost:5557/api/jobs/${jobId}/predictions.csv`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/csv' },
+      body: 'id,date,d_int,actual,prediction,p10,p50,p90\nA,2024-03-20,80,10,11,9,11,13\n',
+    });
+
+    await page.goto(`/?job=${jobId}`);
+    await page.waitForFunction(
+      () => document.querySelector('#forecast-artifacts')?.textContent?.includes('Predictions CSV'),
+      { timeout: 10000 },
+    );
+
+    await expect(page.locator('#forecast-artifacts')).toContainText('Forecast PNG');
+    await expect(page.locator('#forecast-artifacts')).toContainText('Predictions CSV');
   });
 });
 

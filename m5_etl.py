@@ -652,6 +652,259 @@ def compute_prediction_metrics(actual: np.ndarray, predicted: np.ndarray) -> dic
     }
 
 
+def is_chronos_model_type(model_type: Any) -> bool:
+    token = str(model_type or "").strip().lower().replace("-", "_")
+    return token in {"chronos_2", "chronos2", "chronos"}
+
+
+def resolve_chronos_model_path(args: argparse.Namespace) -> str:
+    return str(
+        getattr(args, "chronos_model_path", "")
+        or os.environ.get("CHRONOS_M5_MODEL_PATH", "")
+        or "amazon/chronos-2"
+    ).strip()
+
+
+def chronos_validation_window_frames(
+    parquet_path: Path,
+    context_days: int = 84,
+    prediction_length: int = 28,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    import pyarrow.dataset as ds
+
+    dataset = ds.dataset(parquet_path, format="parquet")
+    max_d_int = None
+    for batch in dataset.to_batches(columns=["d_int"], batch_size=250_000):
+        values = batch.column(0).to_numpy(zero_copy_only=False)
+        if values.size == 0:
+            continue
+        batch_max = int(np.max(values))
+        max_d_int = batch_max if max_d_int is None else max(max_d_int, batch_max)
+    if max_d_int is None:
+        fail("Could not determine Chronos validation window from canonical artifact.")
+
+    validation_start = max_d_int - prediction_length + 1
+    context_start = validation_start - context_days
+    needed_columns = ["id", "date", "d_int", TARGET_COLUMN]
+    window_df = pd.read_parquet(
+        parquet_path,
+        columns=needed_columns,
+        filters=[("d_int", ">=", context_start)],
+    )
+    window_df = window_df.sort_values(["id", "d_int"]).reset_index(drop=True)
+    history_df = window_df[window_df["d_int"] < validation_start].copy()
+    context_df = window_df[(window_df["d_int"] >= context_start) & (window_df["d_int"] < validation_start)].copy()
+    valid_df = window_df[window_df["d_int"] >= validation_start].copy()
+    if valid_df.empty:
+        fail(f"Canonical artifact does not have enough days for a {prediction_length}-day validation window.")
+    return history_df, context_df, valid_df
+
+
+def build_chronos_context_df(context_df: pd.DataFrame) -> pd.DataFrame:
+    if context_df.empty:
+        fail("Chronos context frame is empty.")
+    required = {"id", "date", TARGET_COLUMN}
+    missing = sorted(required - set(context_df.columns))
+    if missing:
+        fail(f"Chronos context frame missing required column(s): {', '.join(missing)}")
+    frame = context_df.loc[:, ["id", "date", TARGET_COLUMN]].copy()
+    frame = frame.rename(columns={"date": "timestamp", TARGET_COLUMN: "target"})
+    frame["timestamp"] = pd.to_datetime(frame["timestamp"], errors="coerce")
+    if frame["timestamp"].isna().any():
+        fail("Chronos context frame contains invalid timestamps.")
+    frame["target"] = pd.to_numeric(frame["target"], errors="coerce").fillna(0.0).astype(float)
+    return frame.sort_values(["id", "timestamp"]).reset_index(drop=True)
+
+
+def load_chronos_pipeline(model_path: str, device: str):
+    try:
+        from chronos import Chronos2Pipeline
+    except ImportError as exc:
+        fail("Chronos is not installed in the launcher container; rebuild after installing chronos-forecasting or set CHRONOS_M5_MODEL_PATH to a mounted Chronos-2 bundle.")
+
+    try:
+        return Chronos2Pipeline.from_pretrained(model_path, device_map=device)
+    except Exception as exc:
+        fail(f"Could not load Chronos-2 pipeline from {model_path}: {exc}")
+
+
+def _chronos_column_lookup(df: pd.DataFrame, candidates: list[str]) -> str:
+    lookup = {str(col).strip().lower(): col for col in df.columns}
+    for candidate in candidates:
+        key = str(candidate).strip().lower()
+        if key in lookup:
+            return lookup[key]
+    return ""
+
+
+def _chronos_prediction_columns(pred_df: pd.DataFrame) -> dict[str, str]:
+    return {
+        "p10": _chronos_column_lookup(pred_df, ["0.1", "0_1", "p10", "q10", "quantile_0.1", "quantile_0_1"]),
+        "p50": _chronos_column_lookup(pred_df, ["0.5", "0_5", "predictions", "prediction", "median", "q50", "quantile_0.5", "quantile_0_5"]),
+        "p90": _chronos_column_lookup(pred_df, ["0.9", "0_9", "p90", "q90", "quantile_0.9", "quantile_0_9"]),
+    }
+
+
+def _chronos_value_frame(pred_df: pd.DataFrame, valid_df: pd.DataFrame) -> pd.DataFrame:
+    if pred_df.empty:
+        fail("Chronos returned no predictions.")
+    pred = pred_df.copy()
+    if "timestamp" in pred.columns:
+        pred["timestamp"] = pd.to_datetime(pred["timestamp"], errors="coerce")
+    if "id" not in pred.columns:
+        pred["id"] = valid_df["id"].iloc[0] if valid_df["id"].nunique() == 1 else ""
+    pred = pred.sort_values([col for col in ["id", "timestamp"] if col in pred.columns], kind="mergesort").reset_index(drop=True)
+    pred["forecast_step"] = pred.groupby("id", dropna=False).cumcount()
+
+    value_cols = _chronos_prediction_columns(pred)
+    for key in ("p10", "p50", "p90"):
+        if value_cols[key]:
+            pred[key] = pd.to_numeric(pred[value_cols[key]], errors="coerce")
+        else:
+            pred[key] = np.nan
+
+    valid = valid_df.loc[:, [col for col in ["id", "date", "d_int", TARGET_COLUMN] if col in valid_df.columns]].copy()
+    valid["timestamp"] = pd.to_datetime(valid["date"], errors="coerce")
+    valid = valid.sort_values(["id", "timestamp", "d_int"], kind="mergesort").reset_index(drop=True)
+    valid["forecast_step"] = valid.groupby("id", dropna=False).cumcount()
+
+    merged = None
+    if "timestamp" in pred.columns and pred["timestamp"].notna().any():
+        timestamp_pred = pred.loc[:, [col for col in ["id", "timestamp", "forecast_step", "p10", "p50", "p90"] if col in pred.columns]].copy()
+        merged = valid.merge(timestamp_pred, on=["id", "timestamp"], how="left", suffixes=("", "_pred"))
+        if merged[["p10", "p50", "p90"]].isna().all(axis=None):
+            merged = None
+    if merged is None or merged[["p10", "p50", "p90"]].isna().any(axis=None):
+        step_pred = pred.loc[:, [col for col in ["id", "forecast_step", "p10", "p50", "p90"] if col in pred.columns]].copy()
+        fallback = valid.merge(step_pred, on=["id", "forecast_step"], how="left", suffixes=("", "_pred"))
+        if merged is None:
+            merged = fallback
+        else:
+            for col in ["p10", "p50", "p90"]:
+                merged[col] = merged[col].where(merged[col].notna(), fallback[col])
+
+    if merged[["p10", "p50", "p90"]].isna().all(axis=None):
+        fail("Chronos predictions could not be aligned to the validation window.")
+    return merged
+
+
+def predict_chronos_window(
+    pipeline: Any,
+    context_df: pd.DataFrame,
+    valid_df: pd.DataFrame,
+    prediction_length: int = 28,
+    series_batch_size: int = 256,
+) -> pd.DataFrame:
+    if context_df.empty:
+        fail("Chronos context frame is empty.")
+    series_ids = list(pd.unique(context_df["id"]))
+    if not series_ids:
+        fail("Chronos context frame does not contain any series ids.")
+
+    forecast_frames = []
+    batch_size = max(1, int(series_batch_size or 256))
+    for start in range(0, len(series_ids), batch_size):
+        batch_ids = series_ids[start:start + batch_size]
+        batch_context = context_df[context_df["id"].isin(batch_ids)].copy()
+        batch_context = batch_context.sort_values(["id", "timestamp"]).reset_index(drop=True)
+        forecast_df = pipeline.predict_df(
+            batch_context,
+            prediction_length=prediction_length,
+            quantile_levels=[0.1, 0.5, 0.9],
+            id_column="id",
+            timestamp_column="timestamp",
+            target="target",
+        )
+        if not isinstance(forecast_df, pd.DataFrame):
+            fail("Chronos predict_df() did not return a DataFrame.")
+        forecast_frames.append(forecast_df)
+    forecast_df = pd.concat(forecast_frames, ignore_index=True) if len(forecast_frames) > 1 else forecast_frames[0]
+    aligned = _chronos_value_frame(forecast_df, valid_df)
+    for col in ["p10", "p50", "p90"]:
+        aligned[col] = pd.to_numeric(aligned[col], errors="coerce")
+    aligned["prediction"] = aligned["p50"].copy()
+    for col in ["prediction", "p10", "p50", "p90"]:
+        aligned[col] = pd.to_numeric(aligned[col], errors="coerce").fillna(0.0).clip(lower=0)
+    aligned["actual"] = pd.to_numeric(aligned[TARGET_COLUMN], errors="coerce").fillna(0.0)
+    return aligned
+
+
+def write_chronos_outputs(
+    output_dir: Path,
+    prediction_frame: pd.DataFrame,
+    metrics: dict[str, float],
+    *,
+    forecast_filename: str,
+    metadata: dict[str, Any],
+    history_df: pd.DataFrame,
+) -> None:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    prediction_cols = ["id", "date", "d_int", "actual", "prediction", "p10", "p50", "p90"]
+    export_frame = prediction_frame.copy()
+    if "date" in export_frame.columns:
+        export_frame["date"] = pd.to_datetime(export_frame["date"], errors="coerce")
+    export_frame = export_frame.loc[:, prediction_cols]
+    export_frame.to_csv(output_dir / "predictions.csv", index=False)
+    write_json(output_dir / "metrics.json", metrics)
+    write_json(output_dir / "metadata.json", metadata)
+    render_validation_forecast_plot(
+        history_df=history_df,
+        valid_df=prediction_frame,
+        pred_arr=prediction_frame["prediction"].to_numpy(dtype=float),
+        metrics=metrics,
+        output_path=output_dir / forecast_filename,
+    )
+
+
+def run_chronos_zero_shot(args: argparse.Namespace, output_dir: Path, forecast_filename: str) -> None:
+    validate_contract(args)
+    parquet_path, _, _ = loaded_artifacts(args)
+    context_days = max(1, int(getattr(args, "chronos_context_days", 84) or 84))
+    prediction_length = max(1, int(getattr(args, "prediction_length", 28) or 28))
+    history_df, context_window_df, valid_df = chronos_validation_window_frames(
+        parquet_path,
+        context_days=context_days,
+        prediction_length=prediction_length,
+    )
+    context_df = build_chronos_context_df(context_window_df)
+    pipeline = load_chronos_pipeline(resolve_chronos_model_path(args), str(getattr(args, "chronos_device", "cpu") or "cpu"))
+    prediction_frame = predict_chronos_window(
+        pipeline,
+        context_df,
+        valid_df,
+        prediction_length=prediction_length,
+        series_batch_size=int(getattr(args, "chronos_series_batch_size", 256) or 256),
+    )
+    metrics = compute_prediction_metrics(
+        prediction_frame["actual"].to_numpy(dtype=float),
+        prediction_frame["prediction"].to_numpy(dtype=float),
+    )
+    metadata = {
+        "model_type": "chronos_2",
+        "zero_shot": True,
+        "saveable_model": False,
+        "chronos_model_path": resolve_chronos_model_path(args),
+        "context_days": context_days,
+        "prediction_length": prediction_length,
+        "series_count": int(prediction_frame["id"].nunique()),
+        "rows": int(len(prediction_frame)),
+        "metrics": metrics,
+        "run_id": args.run_id,
+    }
+    write_chronos_outputs(
+        output_dir,
+        prediction_frame,
+        metrics,
+        forecast_filename=forecast_filename,
+        metadata=metadata,
+        history_df=history_df,
+    )
+    print(f"[WAPE]     {metrics['wape']:.6f}")
+    print(f"[SMAPE]    {metrics['smape']:.4f}")
+    print(f"[RMSE]     {metrics['rmse']:.4f}")
+    print(f"[ACCURACY] {metrics['accuracy']:.2f}")
+
+
 def render_validation_forecast_plot(
     history_df: pd.DataFrame,
     valid_df: pd.DataFrame,
@@ -914,6 +1167,10 @@ def tree_categorical_encoder() -> OrdinalEncoder:
 
 
 def train(args: argparse.Namespace) -> None:
+    if is_chronos_model_type(args.model_type):
+        output_dir = run_artifact_dir(args)
+        run_chronos_zero_shot(args, output_dir, "forecast.png")
+        return
     validate_contract(args)
     parquet_path, _, metadata = loaded_artifacts(args)
     max_rows = int(args.max_train_rows or 0)
@@ -1083,6 +1340,11 @@ def run_selected_model_inference(args: argparse.Namespace) -> tuple[Path, Path, 
 
 
 def infer(args: argparse.Namespace) -> None:
+    if is_chronos_model_type(args.model_type):
+        output_dir = run_dir(args)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        run_chronos_zero_shot(args, output_dir, "forecast_inference.png")
+        return
     artifact_dir, model_path, _model_meta, bundle, model, feature_list, history_df, valid_df, pred_arr, metrics = run_selected_model_inference(args)
     run_dir_path = run_dir(args)
     run_dir_path.mkdir(parents=True, exist_ok=True)
@@ -1141,10 +1403,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--models-dir", default="/app/models")
     parser.add_argument("--run-id", default=default_run_id())
     parser.add_argument("--model-artifact", default="")
-    parser.add_argument("--model-type", choices=["hist_gradient_boosting", "random_forest", "lightgbm", "xgboost"], default="hist_gradient_boosting")
+    parser.add_argument("--model-type", choices=["hist_gradient_boosting", "random_forest", "lightgbm", "xgboost", "chronos_2"], default="hist_gradient_boosting")
     parser.add_argument("--max-train-rows", type=int, default=2000000)
     parser.add_argument("--transform-chunk-series", type=int, default=500)
     parser.add_argument("--random-state", type=int, default=42)
+    parser.add_argument("--prediction-length", type=int, default=28)
+    parser.add_argument("--chronos-model-path", default="")
+    parser.add_argument("--chronos-context-days", type=int, default=84)
+    parser.add_argument("--chronos-series-batch-size", type=int, default=256)
+    parser.add_argument("--chronos-device", default="cpu")
     parser.add_argument("--learning-rate", type=float, default=None)
     parser.add_argument("--n-estimators", type=int, default=None)
     parser.add_argument("--num-leaves", type=int, default=None)

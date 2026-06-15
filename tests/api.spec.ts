@@ -90,6 +90,24 @@ function runNodeScript(script: string, extraEnv: Record<string, string> = {}) {
   return lines[lines.length - 1] || "";
 }
 
+function runPythonScript(script: string, extraEnv: Record<string, string> = {}) {
+  const result = spawnSync("python3", ["-c", script], {
+    cwd: path.join(__dirname, ".."),
+    env: { ...process.env, ...extraEnv },
+    encoding: "utf8",
+    maxBuffer: 20 * 1024 * 1024,
+  });
+  if (result.status !== 0) {
+    throw new Error(
+      `python script failed (${result.status}): ${result.stderr || result.stdout || "no output"}`
+    );
+  }
+  const stdout = (result.stdout || "").trim();
+  if (!stdout) return "";
+  const lines = stdout.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  return lines[lines.length - 1] || "";
+}
+
 async function freshCoreForDb(dbPath: string) {
   const corePath = require.resolve("../server/core");
   const previousDbPath = process.env.DB_PATH;
@@ -316,6 +334,250 @@ print("ok")
     `;
     const output = runNodeScript(script);
     expect(output).toBe('ok');
+  });
+});
+
+test.describe('Chronos zero-shot M5 flow', () => {
+  let server: { baseUrl: string; stop: () => Promise<void> };
+  let datasetId: number;
+  let jobId: number;
+  let dbDir: string;
+  let dbPath: string;
+
+  async function isoApi(method: string, suffix: string, body?: unknown) {
+    const res = await fetch(`${server.baseUrl}${suffix}`, {
+      method,
+      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    let parsed: unknown = null;
+    try { parsed = await res.json(); } catch {}
+    return { status: res.status, body: parsed };
+  }
+
+  test.beforeAll(async () => {
+    dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher_chronos_db_'));
+    dbPath = path.join(dbDir, 'test.db');
+    server = await startIsolatedLauncherServer({ port: 5563, dbPath });
+
+    const datasetRes = await fetch(`${server.baseUrl}/api/datasets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: `__chronos_m5_${Date.now()}`,
+        path: path.join(process.cwd(), 'datasets', 'm5_bundle'),
+      }),
+    });
+    expect(datasetRes.status).toBe(201);
+    const datasetBody = await datasetRes.json();
+    datasetId = datasetBody.id as number;
+  });
+
+  test('Chronos zero-shot train and infer branches write prediction artifacts without model.joblib', async () => {
+    const script = `
+import argparse
+import json
+import os
+import tempfile
+from pathlib import Path
+
+import pandas as pd
+
+import m5_etl
+
+root = Path(tempfile.mkdtemp(prefix="chronos_zero_shot_"))
+work_dir = root / "runs"
+work_dir.mkdir(parents=True, exist_ok=True)
+models_dir = root / "models"
+models_dir.mkdir(parents=True, exist_ok=True)
+
+rows = []
+start = pd.Timestamp("2024-01-01")
+for series_id in ["A", "B"]:
+    for d_int in range(1, 113):
+        row = {
+            "id": series_id,
+            "d": f"d_{d_int}",
+            "date": start + pd.Timedelta(days=d_int - 1),
+            "sales": float(d_int),
+            "d_int": d_int,
+        }
+        for col in m5_etl.REQUIRED_FEATURES:
+            row.setdefault(col, 0)
+        rows.append(row)
+
+metadata = {
+    "feature_list": None,
+    "target_column": "sales",
+    "excluded_columns": ["sales", "date", "d", "id"],
+    "categorical_columns": [],
+}
+def prepare_loaded(run_id):
+    loaded = work_dir / run_id / "loaded"
+    loaded.mkdir(parents=True, exist_ok=True)
+    df.to_parquet(loaded / "canonical_m5_training.parquet", index=False)
+    meta = dict(metadata)
+    meta["feature_list"] = [col for col in df.columns if col not in meta["excluded_columns"]]
+    meta["canonical_artifact"] = str(loaded / "canonical_m5_training.parquet")
+    (loaded / "canonical_m5_metadata.json").write_text(json.dumps(meta), encoding="utf-8")
+
+df = pd.DataFrame(rows)
+prepare_loaded("chronos_train")
+prepare_loaded("chronos_infer")
+
+calls = []
+
+class FakePipeline:
+    def predict_df(self, frame, prediction_length, quantile_levels, id_column, timestamp_column, target):
+        calls.append({
+            "columns": list(frame.columns),
+            "rows": len(frame),
+            "series_count": int(frame[id_column].nunique()),
+        })
+        out = []
+        for series_id in pd.unique(frame[id_column]):
+            for step in range(prediction_length):
+                out.append({
+                    "id": series_id,
+                    "predictions": float(step + 1),
+                    "0.1": float(step),
+                    "0.9": float(step + 2),
+                })
+        return pd.DataFrame(out)
+
+m5_etl.load_chronos_pipeline = lambda *args, **kwargs: FakePipeline()
+
+def make_args(run_id):
+    return argparse.Namespace(
+        command="train",
+        bundle_dir="",
+        work_dir=str(work_dir),
+        models_dir=str(models_dir),
+        run_id=run_id,
+        model_artifact="",
+        model_type="chronos_2",
+        max_train_rows=0,
+        transform_chunk_series=500,
+        random_state=42,
+        prediction_length=28,
+        chronos_model_path="amazon/chronos-2",
+        chronos_context_days=84,
+        chronos_series_batch_size=256,
+        chronos_device="cpu",
+        learning_rate=None,
+        n_estimators=None,
+        num_leaves=None,
+        max_depth=None,
+    )
+
+m5_etl.train(make_args("chronos_train"))
+infer_args = make_args("chronos_infer")
+infer_args.command = "infer"
+m5_etl.infer(infer_args)
+
+train_artifact = work_dir / "chronos_train" / "artifact"
+infer_dir = work_dir / "chronos_infer"
+train_predictions = pd.read_csv(train_artifact / "predictions.csv")
+infer_predictions = pd.read_csv(infer_dir / "predictions.csv")
+
+result = {
+    "context_columns": calls[0]["columns"],
+    "context_rows": calls[0]["rows"],
+    "context_series_count": calls[0]["series_count"],
+    "train_rows": int(len(train_predictions)),
+    "infer_rows": int(len(infer_predictions)),
+    "train_actual_min": float(train_predictions["actual"].min()),
+    "train_actual_max": float(train_predictions["actual"].max()),
+    "train_no_model_joblib": not (train_artifact / "model.joblib").exists(),
+    "infer_no_model_joblib": not (infer_dir / "model.joblib").exists(),
+    "train_forecast_png": (train_artifact / "forecast.png").exists(),
+    "infer_forecast_png": (infer_dir / "forecast_inference.png").exists(),
+    "train_metadata": json.loads((train_artifact / "metadata.json").read_text(encoding="utf-8")),
+}
+print(json.dumps(result))
+    `;
+    const output = runPythonScript(script);
+    const result = JSON.parse(output) as Record<string, unknown>;
+
+    expect(result.context_columns).toEqual(['id', 'timestamp', 'target']);
+    expect(result.context_rows).toBe(168);
+    expect(result.context_series_count).toBe(2);
+    expect(result.train_rows).toBe(56);
+    expect(result.infer_rows).toBe(56);
+    expect(result.train_actual_min).toBe(85);
+    expect(result.train_actual_max).toBe(112);
+    expect(result.train_no_model_joblib).toBe(true);
+    expect(result.infer_no_model_joblib).toBe(true);
+    expect(result.train_forecast_png).toBe(true);
+    expect(result.infer_forecast_png).toBe(true);
+    expect((result.train_metadata as Record<string, unknown>).zero_shot).toBe(true);
+    expect((result.train_metadata as Record<string, unknown>).model_type).toBe('chronos_2');
+  });
+
+  test('fresh Chronos requests trigger m5_inference without modelId and block save-model', async () => {
+    const triggerRes = await isoApi('POST', `/api/m5/trigger`, {
+      datasetId,
+      modelType: 'chronos_2',
+      conf: {
+        mode: 'train',
+        model_type: 'chronos_2',
+        chronos_model_path: 'amazon/chronos-2',
+        chronos_context_days: 84,
+        chronos_series_batch_size: 256,
+        chronos_device: 'cpu',
+      },
+      modelName: 'Chronos-2 Zero-Shot',
+    });
+    expect(triggerRes.status).toBe(200);
+    const triggerBody = triggerRes.body as Record<string, unknown>;
+    expect(triggerBody.dag_id).toBe('m5_inference');
+    expect((triggerBody.conf as Record<string, unknown>).mode).toBe('inference');
+    expect((triggerBody.conf as Record<string, unknown>).model_type).toBe('chronos_2');
+    expect((triggerBody.conf as Record<string, unknown>).model_name).toBe('Chronos-2 Zero-Shot');
+
+    jobId = triggerBody.jobId as number;
+    const job = await waitForJobToFinish(server.baseUrl, jobId, 60000);
+    expect(job.status).toBe('done');
+
+    const saveRes = await isoApi('POST', `/api/jobs/${jobId}/save-model`, { name: `Chronos Save ${Date.now()}` });
+    expect(saveRes.status).toBe(400);
+    expect((saveRes.body as Record<string, unknown>).error).toMatch(/zero-shot/i);
+  });
+
+  test('unsupported M5 model types still return 400', async () => {
+    const res = await isoApi('POST', `/api/m5/trigger`, {
+      datasetId,
+      modelType: 'unsupported_model',
+      conf: { mode: 'train' },
+    });
+    expect(res.status).toBe(400);
+    expect((res.body as Record<string, unknown>).error).toMatch(/unsupported/i);
+  });
+
+  test('predictions.csv artifacts store and serve through job endpoints', async () => {
+    const csv = 'id,date,d_int,actual,prediction,p10,p50,p90\nA,2024-03-20,80,10,11,9,11,13\n';
+    const uploadRes = await fetch(`${server.baseUrl}/api/jobs/${jobId}/predictions.csv`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/csv' },
+      body: csv,
+    });
+    expect(uploadRes.status).toBe(200);
+
+    const artifactRes = await isoApi('GET', `/api/jobs/${jobId}/forecast-artifacts`);
+    expect(artifactRes.status).toBe(200);
+    const artifacts = (artifactRes.body as Record<string, unknown>).artifacts as Array<Record<string, unknown>>;
+    expect(artifacts.some((a) => a.artifact_kind === 'predictions')).toBe(true);
+
+    const downloadRes = await fetch(`${server.baseUrl}/api/jobs/${jobId}/predictions.csv`);
+    expect(downloadRes.status).toBe(200);
+    expect(await downloadRes.text()).toContain('prediction');
+  });
+
+  test.afterAll(async () => {
+    if (server) await server.stop();
+    if (dbDir) {
+      try { fs.rmSync(dbDir, { recursive: true, force: true }); } catch { /* ok */ }
+    }
   });
 });
 
@@ -615,6 +877,88 @@ test.describe('Models', () => {
     expect(path.resolve(cfg._pklFile)).toBe(path.resolve(tmpDir, 'model.joblib'));
 
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  test('loadModelConfig maps Chronos and Lag-Llama config.json variants to the dedicated wrappers', async () => {
+    const cases = [
+      {
+        model_type: 'chronos_2',
+        expectedTrain: 'chronos2_train_wrapper.py',
+        expectedRun: 'chronos2_run_wrapper.py',
+      },
+      {
+        model_type: 'lag_llama',
+        expectedTrain: 'lag_llama_train_wrapper.py',
+        expectedRun: 'lag_llama_run_wrapper.py',
+      },
+    ];
+
+    for (const testCase of cases) {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), `launcher_${testCase.model_type}_`));
+      fs.writeFileSync(
+        path.join(tmpDir, 'config.json'),
+        JSON.stringify({
+          name: `Model-${testCase.model_type}`,
+          model_type: testCase.model_type,
+        }, null, 2),
+      );
+
+      const cfg = core.loadModelConfig(tmpDir);
+      expect(cfg).toBeTruthy();
+      expect(cfg.model_type).toBe(testCase.model_type);
+      expect(cfg.train_script).toBe(testCase.expectedTrain);
+      expect(cfg.run_script).toBe(testCase.expectedRun);
+
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('buildSavedModelConfig preserves dedicated wrapper scripts from Chronos and Lag-Llama parents', async () => {
+    const cases = [
+      {
+        modelPath: 'chronos-parent',
+        parentCfg: {
+          name: 'Chronos Parent',
+          model_type: 'chronos_2',
+          train_script: 'chronos2_train_wrapper.py',
+          run_script: 'chronos2_run_wrapper.py',
+          dataset_param: '--dataset',
+          model_param: '--model_path',
+        },
+        expectedTrain: 'chronos2_train_wrapper.py',
+        expectedRun: 'chronos2_run_wrapper.py',
+      },
+      {
+        modelPath: 'lag-llama-parent',
+        parentCfg: {
+          name: 'Lag Llama Parent',
+          model_type: 'lag_llama',
+          train_script: 'lag_llama_train_wrapper.py',
+          run_script: 'lag_llama_run_wrapper.py',
+          dataset_param: '--dataset',
+          model_param: '--model_path',
+        },
+        expectedTrain: 'lag_llama_train_wrapper.py',
+        expectedRun: 'lag_llama_run_wrapper.py',
+      },
+    ];
+
+    for (const testCase of cases) {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), `launcher_saved_${testCase.modelPath}_`));
+      fs.writeFileSync(path.join(tmpDir, 'model.json'), JSON.stringify(testCase.parentCfg, null, 2));
+
+      const cfg = core.buildSavedModelConfig(
+        { model_path: tmpDir },
+        `saved-${testCase.modelPath}`,
+        'model.joblib',
+      );
+
+      expect(cfg.train_script).toBe(testCase.expectedTrain);
+      expect(cfg.run_script).toBe(testCase.expectedRun);
+      expect(cfg.model_param).toBe('--model');
+
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 
   test.afterAll(async () => {

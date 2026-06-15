@@ -164,15 +164,18 @@ function loadModelConfig(modelPath) {
   if (kind === "config.json") {
     const hfCfg = JSON.parse(fs.readFileSync(path.join(modelPath, "config.json"), "utf8"));
     const modelType = hfCfg.model_type || "unknown";
+    const modelTypeKey = String(modelType).trim().toLowerCase().replace(/[\s-]+/g, "_");
     const wrapperMap = {
       chronos: { train: "chronos2_train_wrapper.py", run: "chronos2_run_wrapper.py" },
+      chronos_2: { train: "chronos2_train_wrapper.py", run: "chronos2_run_wrapper.py" },
+      chronos2: { train: "chronos2_train_wrapper.py", run: "chronos2_run_wrapper.py" },
       chronos_bolt: { train: "chronos2_train_wrapper.py", run: "chronos2_run_wrapper.py" },
       t5: { train: "chronos2_train_wrapper.py", run: "chronos2_run_wrapper.py" },
       moirai: { train: "chronos2_train_wrapper.py", run: "chronos2_run_wrapper.py" },
       timesfm: { train: "chronos2_train_wrapper.py", run: "chronos2_run_wrapper.py" },
-      "lag-llama": { train: "lag_llama_train_wrapper.py", run: "lag_llama_run_wrapper.py" },
+      lag_llama: { train: "lag_llama_train_wrapper.py", run: "lag_llama_run_wrapper.py" },
     };
-    const scripts = wrapperMap[modelType] || { train: "train_wrapper.py", run: "run_wrapper.py" };
+    const scripts = wrapperMap[modelTypeKey] || { train: "train_wrapper.py", run: "run_wrapper.py" };
     return {
       name: hfCfg.name || modelType,
       model_type: modelType,
