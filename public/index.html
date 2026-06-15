@@ -124,10 +124,6 @@
     .btn-versions-sm:hover{background:rgba(0,232,154,0.12);border-color:var(--success)}
     .btn-del-sm{background:none;border:none;color:var(--text-dim);cursor:pointer;font-size:14px;padding:4px 6px;transition:color 0.15s}
     .btn-del-sm:hover{color:var(--error)}
-    .model-card-body{padding:0 16px 14px;display:flex;flex-wrap:wrap;gap:8px}
-    .meta-chip{font-family:'DM Mono',monospace;font-size:10px;color:var(--text-muted);display:flex;gap:5px;padding:3px 8px;background:rgba(255,255,255,0.02);border:1px solid var(--border);border-radius:3px}
-    .meta-chip span{color:var(--accent)}
-
     /* model versions panel (inline in models view) */
     .model-versions-panel{border-top:1px solid var(--border);background:rgba(0,0,0,0.2)}
     .mvp-head{padding:10px 16px;display:flex;align-items:center;justify-content:space-between;gap:12px}
@@ -1488,27 +1484,6 @@ async function loadModels(){
       </div>
     </div>
   `).join("");
-  // async load config chips
-  models.forEach(async m=>{
-    try{
-      const d=await fetch(`${BACKEND}/api/validate?modelPath=${encodeURIComponent(m.path)}`).then(r=>r.json());
-      if(d.valid&&d.config){
-        const card=document.getElementById(`mcard-${m.id}`);
-        if(card){
-          const existing=card.querySelector('.model-card-body');
-          if(existing) existing.remove();
-          const body=document.createElement('div');
-          body.className='model-card-body';
-          const chips=[
-            d.config.model_type?`<div class="meta-chip">type <span>${esc(d.config.model_type)}</span></div>`:'',
-            d.config.train_script?`<div class="meta-chip">train <span>${esc(d.config.train_script)}</span></div>`:'',
-            d.config.run_script?`<div class="meta-chip">run <span>${esc(d.config.run_script)}</span></div>`:'',
-          ].filter(Boolean).join('');
-          if(chips){body.innerHTML=chips;card.querySelector('.model-versions-panel').before(body)}
-        }
-      }
-    }catch(_){}
-  });
 }
 
 const openVersionPanels=new Set();
@@ -1626,8 +1601,30 @@ async function addModel(){
   toast("done","Model added", name); loadModels(); populateModelDropdown();
 }
 async function deleteModel(id){
-  await fetch(`${BACKEND}/api/models/${id}`,{method:"DELETE"});
-  loadModels(); populateModelDropdown();
+  const card = document.getElementById(`mcard-${id}`);
+  const nextSibling = card?.nextSibling || null;
+  const parent = card?.parentNode || null;
+  if(card && parent) parent.removeChild(card);
+  modelsCache = modelsCache.filter(m => m.id !== id);
+  populateModelDropdown();
+
+  try{
+    const r = await fetch(`${BACKEND}/api/models/${id}`,{method:"DELETE"});
+    const d = await r.json().catch(()=>({}));
+    if(!r.ok){
+      if(parent) parent.insertBefore(card, nextSibling);
+      loadModels();
+      populateModelDropdown();
+      toast("error","Delete failed",d.error||"Unable to delete model.");
+      return;
+    }
+    if(openVersionPanels.has(id)) openVersionPanels.delete(id);
+  }catch(e){
+    if(parent) parent.insertBefore(card, nextSibling);
+    loadModels();
+    populateModelDropdown();
+    toast("error","Delete failed",e.message||"Network error.");
+  }
 }
 
 // ── datasets view ─────────────────────────────────────────────────────────────
