@@ -10,5 +10,5 @@ services:
     volumes:
       - ./server.js:/app/server.js
       - ./server:/app/server
-      - ./m5_etl.py:/app/m5_etl.py
+      - ./pipelines:/app/pipelines
       - ./public:/app/public
