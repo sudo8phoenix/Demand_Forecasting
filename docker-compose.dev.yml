@@ -10,10 +10,5 @@ services:
     volumes:
       - ./server.js:/app/server.js
       - ./server:/app/server
-      - ./model_wrapper.py:/app/model_wrapper.py
-      - ./train_wrapper.py:/app/train_wrapper.py
-      - ./run_wrapper.py:/app/run_wrapper.py
-      - ./_dataset_preview.py:/app/_dataset_preview.py
-      - ./_model_requirements.py:/app/_model_requirements.py
       - ./m5_etl.py:/app/m5_etl.py
       - ./public:/app/public
