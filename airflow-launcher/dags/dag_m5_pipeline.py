@@ -12,7 +12,7 @@ from airflow.operators.python import PythonOperator
 
 
 LAUNCHER_CONTAINER = os.environ.get("M5_LAUNCHER_CONTAINER", "launcher-app")
-M5_SCRIPT = os.environ.get("M5_SCRIPT", "/app/m5_etl.py")
+M5_SCRIPT = os.environ.get("M5_SCRIPT", "/app/pipelines/m5/m5_etl.py")
 DEFAULT_BUNDLE_DIR = os.environ.get("M5_BUNDLE_DIR", "/app/datasets/m5_bundle")
 DEFAULT_WORK_DIR = os.environ.get("M5_WORK_DIR", "/app/m5_runs")
 DEFAULT_MODELS_DIR = os.environ.get("M5_MODELS_DIR") or os.environ.get("MODELS_DIR") or "/app/models"

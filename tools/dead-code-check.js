@@ -18,7 +18,6 @@ const allowedRootFiles = new Set([
   "chronos2_run_wrapper.py",
   "lag_llama_train_wrapper.py",
   "lag_llama_run_wrapper.py",
-  "m5_etl.py",
   "shared_dataset_utils.py",
 ]);
 

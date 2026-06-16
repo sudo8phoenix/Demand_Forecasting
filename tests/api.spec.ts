@@ -287,7 +287,7 @@ from pathlib import Path
 
 import joblib
 
-from m5_etl import load_artifact_bundle
+from pipelines.m5.m5_etl import load_artifact_bundle
 
 
 class DummyModel:
@@ -407,7 +407,7 @@ from pathlib import Path
 
 import pandas as pd
 
-import m5_etl
+from pipelines.m5 import m5_etl
 
 root = Path(tempfile.mkdtemp(prefix="chronos_zero_shot_"))
 work_dir = root / "runs"
