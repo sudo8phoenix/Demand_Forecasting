@@ -151,6 +151,7 @@ module.exports = function createJobsRouter(ctx = {}) {
         modelName: model.name,
         datasetName: dataset ? dataset.name : "",
         description: `Airflow DAG launcher_pipeline run ${data.dag_run_id}`,
+        conf,
       });
       res.json({ ok: true, dagRunId: data.dag_run_id, conf, jobId });
     } catch (e) {

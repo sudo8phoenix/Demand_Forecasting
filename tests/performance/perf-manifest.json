@@ -1,0 +1,16 @@
+{
+  "scenarios": [
+    { "id": "api.jobs.list", "kind": "api" },
+    { "id": "api.models.list", "kind": "api" },
+    { "id": "api.datasets.list", "kind": "api" },
+    { "id": "api.accuracy.list", "kind": "api" },
+    { "id": "api.validate.model", "kind": "api" },
+    { "id": "ui.domcontentloaded", "kind": "ui" },
+    { "id": "ui.navigation.views", "kind": "ui" },
+    { "id": "ui.search.jobs", "kind": "ui" },
+    { "id": "stability.repeated_requests", "kind": "stability" },
+    { "id": "stability.no_console_errors", "kind": "stability" },
+    { "id": "stability.repeated_navigation", "kind": "stability" },
+    { "id": "stability.large_table_render", "kind": "stability" }
+  ]
+}

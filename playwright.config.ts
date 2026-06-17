@@ -1,6 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 import * as path from "path";
-const launcherPort = process.env.LAUNCHER_PORT || "5667";
+const launcherPort = process.env.LAUNCHER_PORT || "5557";
 const airflowPort = process.env.MOCK_AIRFLOW_PORT || "9099";
 export default defineConfig({
   testDir: "./tests",
@@ -38,14 +38,14 @@ export default defineConfig({
         {
           command:             "node tests/mock-airflow.js",
           url:                 `http://127.0.0.1:${airflowPort}/health`,
-          reuseExistingServer: !process.env.CI,
+          reuseExistingServer: false,
           timeout:             10000,
         },
         // 2. Node launcher — pointed at mock Airflow + isolated test DB
         {
           command: "node server.js",
           url:     `http://127.0.0.1:${launcherPort}`,
-          reuseExistingServer: !process.env.CI,
+          reuseExistingServer: false,
           timeout: 300_000,
           env: {
             LAUNCHER_PORT:      launcherPort,
@@ -63,6 +63,7 @@ export default defineConfig({
             MINIO_PORT:         "9002",
             MINIO_ACCESS_KEY:   "minioadmin",
             MINIO_SECRET_KEY:   "minioadmin",
+            AIRFLOW_TRIGGER_RESCAN: "0",
             // DAG files written here during tests
             HOST_DAGS_PATH:     path.join(__dirname, "tests", "mock-dags"),
             DEFAULT_MODEL_NAME: "Chronos-2",

@@ -1,6 +1,13 @@
-import fs from "fs";
 import path from "path";
-import { get, post, tmpDir } from "./helpers";
+import { expect } from "@playwright/test";
+import {
+  cleanupStack,
+  createTempDatasetFixture,
+  createTempModelFixture,
+  ensureTestRoots,
+  get,
+  post,
+} from "./helpers";
 
 export type LauncherFixtures = {
   modelId: number;
@@ -11,114 +18,108 @@ export type LauncherFixtures = {
   datasetName: string;
 };
 
-function repoPath(...parts: string[]) {
+const MODEL_NAME = "launcher_fixture_model";
+const DATASET_NAME = "launcher_fixture_dataset";
+let cached: LauncherFixtures | null = null;
+
+function repoRelative(...parts: string[]) {
   return path.resolve(__dirname, "..", ...parts);
 }
 
-function fallbackTempModel() {
-  const dir = tmpDir("launcher_model_");
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(
-    path.join(dir, "model.json"),
-    JSON.stringify({
-      name: "temp-fixture-model",
-      model_type: "lightgbm",
-      train_script: "train_wrapper.py",
-      run_script: "run_wrapper.py",
-      dataset_param: "--dataset",
-      model_param: "--model",
-    }, null, 2),
-  );
-  fs.writeFileSync(path.join(dir, "train_wrapper.py"), "print('train fixture')\n");
-  fs.writeFileSync(path.join(dir, "run_wrapper.py"), "print('run fixture')\n");
-  return dir;
+function resolveLocalFixturePaths() {
+  const modelFixture = createTempModelFixture({ name: MODEL_NAME, readme: "# Fixture model\n" });
+  const datasetFixture = createTempDatasetFixture({ name: DATASET_NAME });
+  return {
+    modelPath: modelFixture.dir,
+    datasetPath: datasetFixture.file,
+  };
 }
 
-function fallbackTempDataset() {
-  const dir = tmpDir("launcher_dataset_");
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, "data.csv"), "ds,target,value\n2024-01-01,1,2\n");
-  return dir;
+async function ensureDataset(datasetPath: string) {
+  const upsert = await post(`/api/datasets/upsert`, { name: DATASET_NAME, path: datasetPath });
+  expect([200, 201]).toContain(upsert.status);
+  return (upsert.body as { id: number }).id;
 }
 
-function firstExistingPath(candidates: Array<string>, fallback: () => string) {
-  for (const candidate of candidates) {
-    if (fs.existsSync(candidate)) return candidate;
+async function ensureModel(modelPath: string) {
+  const models = await get<Array<Record<string, unknown>>>(`/api/models`);
+  expect(models.status).toBe(200);
+  const existing = (models.body || []).find((row) => row.name === MODEL_NAME && row.path === modelPath);
+  if (existing?.id) return Number(existing.id);
+
+  const created = await post(`/api/models`, { name: MODEL_NAME, path: modelPath });
+  if (created.status === 201) return Number((created.body as { id: number }).id);
+  if (created.status === 409) {
+    const retry = await get<Array<Record<string, unknown>>>(`/api/models`);
+    expect(retry.status).toBe(200);
+    const resolved = (retry.body || []).find((row) => row.name === MODEL_NAME);
+    if (resolved?.id) return Number(resolved.id);
   }
-  return fallback();
+  throw new Error(`Could not register fixture model: HTTP ${created.status}`);
 }
 
 export async function resolveLauncherFixtures(): Promise<{ fixtures?: LauncherFixtures; reason?: string }> {
-  const modelName = process.env.TEST_MODEL_NAME || "rf02";
-  const datasetName =
-    process.env.TEST_DATASET_NAME && process.env.TEST_DATASET_NAME !== "m5_bundle"
-      ? process.env.TEST_DATASET_NAME
-      : "launcher_fixture_dataset";
-  const modelCandidates = process.env.TEST_MODEL_PATH
-    ? [path.resolve(process.env.TEST_MODEL_PATH)]
-    : [
-        repoPath("models", "rf02"),
-        repoPath("models", "random-forest-146"),
-        repoPath("models", "lightgbm-validation-model-hyper"),
-        repoPath("models", "lightgbm-validation-model-ntr"),
-      ];
-  const datasetCandidates = process.env.TEST_DATASET_PATH
-    ? [path.resolve(process.env.TEST_DATASET_PATH)]
-    : [
-        repoPath("datasets", "m5_bundle"),
-        repoPath("datasets", "m5bundle"),
-      ];
-  const modelPath = firstExistingPath(modelCandidates, fallbackTempModel);
-  const datasetPath = firstExistingPath(datasetCandidates, fallbackTempDataset);
+  if (cached) return { fixtures: cached };
+  ensureTestRoots();
 
-  if (!fs.existsSync(modelPath)) return { reason: `Test model path does not exist: ${modelPath}` };
-  if (!fs.existsSync(datasetPath)) return { reason: `Test dataset path does not exist: ${datasetPath}` };
-
-  const datasetRes = await post("/api/datasets/upsert", { name: datasetName, path: datasetPath });
-  if (![200, 201].includes(datasetRes.status)) {
-    return { reason: `Could not upsert dataset fixture (HTTP ${datasetRes.status})` };
+  try {
+    const { modelPath, datasetPath } = resolveLocalFixturePaths();
+    const datasetId = await ensureDataset(datasetPath);
+    const modelId = await ensureModel(modelPath);
+    cached = {
+      modelId,
+      datasetId,
+      modelPath,
+      datasetPath,
+      modelName: MODEL_NAME,
+      datasetName: DATASET_NAME,
+    };
+    return { fixtures: cached };
+  } catch (error) {
+    return { reason: (error as Error).message };
   }
-  const datasetId = (datasetRes.body as Record<string, unknown>).id as number | undefined;
-  if (!datasetId) return { reason: "Dataset fixture did not return an id" };
-
-  const modelsRes = await get("/api/models");
-  if (modelsRes.status !== 200 || !Array.isArray(modelsRes.body)) {
-    return { reason: `Could not list models (HTTP ${modelsRes.status})` };
-  }
-  const existing = (modelsRes.body as Array<Record<string, unknown>>).find(
-    (row) => row.name === modelName && path.resolve(String(row.path || "")) === modelPath,
-  );
-
-  let modelId = existing?.id as number | undefined;
-  if (!modelId) {
-    const createRes = await post("/api/models", { name: modelName, path: modelPath });
-    if (createRes.status === 201) {
-      modelId = (createRes.body as Record<string, unknown>).id as number | undefined;
-    } else if (createRes.status === 409) {
-      const retry = await get("/api/models");
-      if (retry.status === 200 && Array.isArray(retry.body)) {
-        modelId = (retry.body as Array<Record<string, unknown>>).find((row) => row.name === modelName)?.id as number | undefined;
-      }
-    }
-    if (!modelId) return { reason: `Could not resolve model fixture (HTTP ${createRes.status})` };
-  }
-
-  return { fixtures: { modelId, datasetId, modelPath, datasetPath, modelName, datasetName } };
 }
 
-export async function isMinioReachable(): Promise<boolean> {
-  const Minio = require("minio");
-  const client = new Minio.Client({
-    endPoint: process.env.MINIO_ENDPOINT ?? "localhost",
-    port: parseInt(process.env.MINIO_PORT ?? "9000", 10),
-    useSSL: false,
-    accessKey: process.env.MINIO_ACCESS_KEY ?? "minioadmin",
-    secretKey: process.env.MINIO_SECRET_KEY ?? "minioadmin",
+export async function seedUiFixtures() {
+  const stack = cleanupStack();
+  const model = createTempModelFixture({ name: `ui_model_${Date.now()}`, readme: "# UI fixture\n" });
+  const dataset = createTempDatasetFixture({ name: `ui_dataset_${Date.now()}` });
+  stack.trackPath(model.dir);
+  stack.trackPath(dataset.dir);
+
+  const modelRes = await post<{ id: number }>("/api/models", { name: model.name, path: model.dir });
+  expect(modelRes.status).toBe(201);
+  stack.trackModel((modelRes.body as { id: number }).id);
+
+  const datasetRes = await post<{ id: number }>("/api/datasets", {
+    name: dataset.name,
+    path: dataset.file,
   });
+  expect(datasetRes.status).toBe(201);
+  stack.trackDataset((datasetRes.body as { id: number }).id);
+
+  return {
+    cleanup: () => stack.run(),
+    model: { ...model, id: (modelRes.body as { id: number }).id },
+    dataset: { ...dataset, id: (datasetRes.body as { id: number }).id },
+  };
+}
+
+export async function isMinioReachable() {
   try {
+    const Minio = require("minio");
+    const client = new Minio.Client({
+      endPoint: process.env.MINIO_ENDPOINT ?? "localhost",
+      port: parseInt(process.env.MINIO_PORT ?? "9000", 10),
+      useSSL: false,
+      accessKey: process.env.MINIO_ACCESS_KEY ?? "minioadmin",
+      secretKey: process.env.MINIO_SECRET_KEY ?? "minioadmin",
+    });
     await client.listBuckets();
     return true;
-  } catch (_) {
+  } catch {
     return false;
   }
 }
+
+export const TEST_DB_PATH = repoRelative("tests", ".tmp", "test.db");

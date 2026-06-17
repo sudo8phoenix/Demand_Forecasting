@@ -303,7 +303,7 @@ function airflowJobStatus(state = "") {
   return normalized || "running";
 }
 
-function createAirflowBackedJob({ dagId, dagRunId, modelName = "", datasetName = "", description = "" }) {
+function createAirflowBackedJob({ dagId, dagRunId, modelName = "", datasetName = "", description = "", conf = null }) {
   return dbInsert(
     `INSERT INTO jobs (type, model_name, model_path, dataset, extra_args, status, fail_reason, started_at)
      VALUES (?,?,?,?,?,'running',?,?)`,
@@ -312,7 +312,7 @@ function createAirflowBackedJob({ dagId, dagRunId, modelName = "", datasetName =
       modelName || dagId,
       `airflow://${dagId}`,
       datasetName,
-      JSON.stringify({ dag_id: dagId, dag_run_id: dagRunId }),
+      JSON.stringify({ dag_id: dagId, dag_run_id: dagRunId, conf: conf || {} }),
       description,
       Date.now(),
     ]

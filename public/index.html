@@ -2191,7 +2191,7 @@ async function loadJobDetail(jobId){
     datasetSel.setItems([],job.dataset||"—"); datasetSel.setLabelText(job.dataset||"—");
     document.getElementById('extra-args').value=job.extra_args||'';
     document.getElementById('model-name').textContent=displayModelName;
-    if(job.model_path){
+    if(job.model_path && !String(job.model_path).startsWith('airflow://')){
       try{
         const validation=await fetch(`${BACKEND}/api/validate?modelPath=${encodeURIComponent(job.model_path)}`).then(r=>r.json());
         applyValidatedModelDetails(validation);
@@ -2207,6 +2207,11 @@ async function loadJobDetail(jobId){
           document.getElementById('model-info').classList.add('show');
         }
       }
+    }else if(String(job.model_path||'').startsWith('airflow://')){
+      document.getElementById('model-hint').className='path-hint ok show';
+      document.getElementById('model-hint').textContent=`Loaded: ${displayModelName}`;
+      document.getElementById('info-estimators').textContent='—';
+      document.getElementById('model-info').classList.add('show');
     }else if(job.train_script||job.run_script){
       document.getElementById('info-train').textContent=job.train_script||'—';
       document.getElementById('info-run').textContent=job.run_script||'—';

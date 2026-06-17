@@ -6,6 +6,8 @@ jobs.db
 *.db-wal
 .tmp/
 tests/.tmp/
+m5_runs/
+tmp_active_artifact_check_*/
 logs/
 node_modules/
 __pycache__/
@@ -15,6 +17,7 @@ datasets/
 models/
 __test_*
 .env
+.venv/
 airflow-launcher/dags/part_0000.csv
 notebook_code.py
 test_model_wrapper.py
@@ -25,3 +28,4 @@ test_model_wrapper.py
 /blob-report/
 /playwright/.cache/
 /playwright/.auth/
+tests/performance/perf-report.json
