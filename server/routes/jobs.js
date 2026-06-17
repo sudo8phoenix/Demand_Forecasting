@@ -148,6 +148,7 @@ module.exports = function createJobsRouter(ctx = {}) {
       const jobId = core.createAirflowBackedJob({
         dagId: "launcher_pipeline",
         dagRunId: data.dag_run_id,
+        modelName: model.name,
         datasetName: dataset ? dataset.name : "",
         description: `Airflow DAG launcher_pipeline run ${data.dag_run_id}`,
       });
@@ -444,108 +445,6 @@ module.exports = function createJobsRouter(ctx = {}) {
   router.get("/api/jobs/:id/progress", (req, res) => {
     const id = parseInt(req.params.id), p = core.progress.get(id);
     res.json(p ? { percent: p.percent, detail: p.detail, running: core.procs.has(id) } : { percent: 0, detail: "", running: false });
-  });
-
-  router.post("/api/train", async (req, res) => {
-    try {
-      let modelPath, modelName, datasetName = "", datasetPath = "";
-      if (req.body.modelId) {
-        const m = core.dbGet(`SELECT * FROM models WHERE id = ?`, [req.body.modelId]);
-        if (!m) return res.status(400).json({ error: "Model not found" });
-        modelPath = m.path;
-        modelName = m.name;
-      } else {
-        modelPath = req.body.modelPath;
-        if (!modelPath) return res.status(400).json({ error: "modelId or modelPath required" });
-      }
-      if (req.body.datasetId) {
-        const d = core.dbGet(`SELECT * FROM datasets WHERE id = ?`, [req.body.datasetId]);
-        if (!d) return res.status(400).json({ error: "Dataset not found" });
-        datasetName = d.name;
-        datasetPath = core.normalizeDatasetPathForJob(d.path || "");
-      } else if (req.body.datasetPath) {
-        const filename = path.basename(req.body.datasetPath.replace(/\\/g, "/"));
-        datasetPath = core.normalizeDatasetPathForJob(req.body.datasetPath);
-        datasetName = path.parse(filename).name;
-      } else {
-        return res.status(400).json({ error: "A dataset must be selected for training. Please select or upload a dataset." });
-      }
-      core.assertGenericDatasetFile(datasetPath, "training");
-      const cfg = core.loadModelConfig(modelPath);
-      if (!cfg) return res.status(400).json({ error: "No recognised model config found" });
-      if (!modelName) modelName = cfg.name;
-      const scriptDir = cfg._folder || modelPath;
-      const jobCwd = cfg._cwd || scriptDir;
-      const runtimeModelPath = cfg._cwd || modelPath;
-      const scriptPath = path.join(scriptDir, cfg.train_script);
-      if (!fs.existsSync(scriptPath)) return res.status(400).json({ error: "train_script not found" });
-      const extraArgs = req.body.extraArgs || "";
-      const args = ["--dataset", datasetName];
-      if (datasetPath) args.push("--dataset_path", datasetPath);
-      if (cfg.model_param) args.push(cfg.model_param, cfg._runtimeModelValue || cfg._pklFile || modelPath);
-      args.push(...core.inferTrainArgsFromCsv(datasetPath, args));
-      if (extraArgs.trim()) args.push(...extraArgs.trim().split(/\s+/));
-      if (!cfg.model_param) {
-        const sanitizedArgs = core.stripArgWithValue(args, ["--model", "--model_path"]);
-        args.length = 0;
-        args.push(...sanitizedArgs);
-      }
-      core.assertModelPreflight({ modelPath, datasetPath, extraArgs }, args);
-      const jobId = await core.startJob("train", scriptPath, args, jobCwd, { modelName, modelPath: runtimeModelPath, dataset: datasetName, extraArgs });
-      res.status(202).json({ ok: true, jobId });
-    } catch (e) {
-      res.status(400).json({ error: e.message });
-    }
-  });
-
-  router.post("/api/run", async (req, res) => {
-    try {
-      let modelPath, modelName, datasetName = "", datasetPath = "";
-      if (req.body.modelId) {
-        const m = core.dbGet(`SELECT * FROM models WHERE id = ?`, [req.body.modelId]);
-        if (!m) return res.status(400).json({ error: "Model not found" });
-        modelPath = m.path;
-        modelName = m.name;
-      } else {
-        modelPath = req.body.modelPath;
-        if (!modelPath) return res.status(400).json({ error: "modelId or modelPath required" });
-      }
-      if (req.body.datasetId) {
-        const d = core.dbGet(`SELECT * FROM datasets WHERE id = ?`, [req.body.datasetId]);
-        if (!d) return res.status(400).json({ error: "Dataset not found" });
-        datasetName = d.name;
-        datasetPath = core.normalizeDatasetPathForJob(d.test_path || d.path || "");
-      } else if (req.body.datasetPath) {
-        const filename = path.basename(req.body.datasetPath.replace(/\\/g, "/"));
-        datasetPath = core.normalizeDatasetPathForJob(req.body.datasetPath);
-        datasetName = path.parse(filename).name;
-      }
-      core.assertGenericDatasetFile(datasetPath, "run");
-      const cfg = core.loadModelConfig(modelPath);
-      if (!cfg) return res.status(400).json({ error: "No recognised model config found" });
-      if (!modelName) modelName = cfg.name;
-      const scriptDir = cfg._folder || modelPath;
-      const jobCwd = cfg._cwd || scriptDir;
-      const runtimeModelPath = cfg._cwd || modelPath;
-      const scriptPath = path.join(scriptDir, cfg.run_script);
-      if (!fs.existsSync(scriptPath)) return res.status(400).json({ error: "run_script not found" });
-      const extraArgs = req.body.extraArgs || "";
-      const args = ["--dataset", datasetName || "unknown"];
-      if (datasetPath) args.push("--dataset_path", datasetPath);
-      const modelToLoad = cfg._runtimeModelValue || cfg._pklFile || modelPath;
-      if (cfg.model_param) args.push(cfg.model_param, modelToLoad);
-      else args.push("--model", modelToLoad);
-      const activeBundlePath = core.scriptSupportsModelBundlePath(scriptPath)
-        ? core.activeBundlePathForRun(modelName, datasetName)
-        : "";
-      if (activeBundlePath) args.push("--model-bundle-path", activeBundlePath);
-      if (extraArgs.trim()) args.push(...extraArgs.trim().split(/\s+/));
-      core.assertModelPreflight({ modelPath, datasetPath, extraArgs }, args);
-      const jobId = await core.startJob("run", scriptPath, args, jobCwd, { modelName, modelPath: runtimeModelPath, dataset: datasetName, extraArgs });
-      res.status(202).json({ ok: true, jobId });
-    } catch (e) {
-      res.status(400).json({ error: e.message });
-    }
   });
 
   router.post("/api/jobs/:id/forecast.png", express.raw({ type: "image/png", limit: "10mb" }), async (req, res) => {

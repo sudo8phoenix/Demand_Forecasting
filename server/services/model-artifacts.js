@@ -276,7 +276,9 @@ function findSidecarFiles(modelPath) {
 }
 
 function inspectPklRequirements(modelPath) {
-  const MODEL_REQUIREMENTS_SCRIPT = path.join(config.ROOT_DIR, "_model_requirements.py");
+  const localScript = path.join(path.dirname(modelPath), "_model_requirements.py");
+  const rootScript = path.join(config.ROOT_DIR, "_model_requirements.py");
+  const MODEL_REQUIREMENTS_SCRIPT = fs.existsSync(localScript) ? localScript : rootScript;
   if (!fs.existsSync(MODEL_REQUIREMENTS_SCRIPT)) {
     return { ok: false, artifact_type: "pkl", error: "_model_requirements.py missing" };
   }
@@ -370,12 +372,12 @@ function buildModelRequirements({ modelPath, datasetPath = "", extraArgs = "", a
       req.preflight.ok = false;
       req.preflight.errors.push(`Could not inspect model: ${pklReq.error}`);
     }
+    let isM5Bundle = false;
     if (!datasetPath) {
       req.preflight.ok = false;
       req.preflight.errors.push("A CSV or Parquet dataset is required for .pkl/.joblib models.");
     } else {
       const datasetExt = path.extname(datasetPath).toLowerCase();
-      let isM5Bundle = false;
       if (fs.existsSync(datasetPath) && fs.statSync(datasetPath).isDirectory()) {
         try { validateM5BundlePath(datasetPath); isM5Bundle = true; } catch (_) {}
       }
@@ -428,7 +430,7 @@ function buildModelRequirements({ modelPath, datasetPath = "", extraArgs = "", a
         req.preflight.suggested_args.push("--fill-missing-features");
       }
     }
-    if (pklReq.ok && (!pklReq.features || !pklReq.features.length)) {
+    if (!isM5Bundle && pklReq.ok && (!pklReq.features || !pklReq.features.length)) {
       req.preflight.ok = false;
       req.preflight.errors.push("Could not infer required feature columns. Add a feature file, pass --feature-cols, or use a dataset whose non-target columns exactly match model.n_features_in_.");
       req.preflight.suggested_args.push("--feature-file /path/to/feature_columns.csv");

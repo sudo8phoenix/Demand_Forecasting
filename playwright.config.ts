@@ -1,5 +1,7 @@
 import { defineConfig, devices } from "@playwright/test";
 import * as path from "path";
+const launcherPort = process.env.LAUNCHER_PORT || "5667";
+const airflowPort = process.env.MOCK_AIRFLOW_PORT || "9099";
 export default defineConfig({
   testDir: "./tests",
   timeout: 300_000,             // global ceiling — covers the 240s Test 3 needs
@@ -12,7 +14,7 @@ export default defineConfig({
     ["list"],
   ],
   use: {
-    baseURL:           "http://localhost:5557",
+    baseURL:           `http://127.0.0.1:${launcherPort}`,
     trace:             "on-first-retry",
     screenshot:        "only-on-failure",
     video:             "on-first-retry",
@@ -24,6 +26,10 @@ export default defineConfig({
       name: "chromium",
       use:  { ...devices["Desktop Chrome"] },
     },
+    {
+      name: "chromium-minio",
+      use: { ...devices["Desktop Chrome"] },
+    },
   ],
   webServer: process.env.SKIP_WEB_SERVER
     ? undefined
@@ -31,22 +37,25 @@ export default defineConfig({
         // 1. Mock Airflow — must start before the Node server
         {
           command:             "node tests/mock-airflow.js",
-          url:                 "http://localhost:9099/health",
+          url:                 `http://127.0.0.1:${airflowPort}/health`,
           reuseExistingServer: !process.env.CI,
           timeout:             10000,
         },
         // 2. Node launcher — pointed at mock Airflow + isolated test DB
         {
           command: "node server.js",
-          url:     "http://localhost:5557",
+          url:     `http://127.0.0.1:${launcherPort}`,
           reuseExistingServer: !process.env.CI,
           timeout: 300_000,
           env: {
-            LAUNCHER_PORT:      "5557",
+            LAUNCHER_PORT:      launcherPort,
             // Isolated test DB — won't touch your real jobs.db
             DB_PATH:            path.join(__dirname, "tests", ".tmp", "test.db"),
+            MODELS_ROOT:        path.join(__dirname, "tests", ".tmp", "models"),
+            DATASETS_ROOT:      path.join(__dirname, "tests", ".tmp", "datasets"),
+            LOGS_DIR:           path.join(__dirname, "tests", ".tmp", "logs"),
             // Mock Airflow instead of real Docker
-            AIRFLOW_URL:        "http://localhost:9099",
+            AIRFLOW_URL:        `http://127.0.0.1:${airflowPort}`,
             AIRFLOW_USERNAME:   "admin",
             AIRFLOW_PASSWORD:   "admin",
             // MinIO — server catches failures gracefully so this is non-fatal

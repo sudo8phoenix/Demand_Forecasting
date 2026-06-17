@@ -238,13 +238,14 @@
     .metric-chip{font-family:'DM Mono',monospace;font-size:11px;color:var(--text-muted);display:flex;gap:6px}
     .metric-chip span{color:var(--success)}
     .actions{display:flex;gap:10px}
+    .actions.pipeline-only{justify-content:center;align-items:center;flex-wrap:wrap}
+    .actions.pipeline-only #pipeline-mode{flex:0 1 150px;max-width:42vw}
+    .actions.pipeline-only #btn-pipeline{flex:0 1 180px;max-width:48vw}
     .btn-action{flex:1;height:42px;border-radius:4px;border:1px solid;font-family:'DM Mono',monospace;font-size:12px;font-weight:500;letter-spacing:0.08em;text-transform:uppercase;cursor:pointer;transition:all 0.15s;display:flex;align-items:center;justify-content:center;gap:8px}
     .btn-action:disabled{opacity:0.25;cursor:not-allowed}
     .btn-action:active:not(:disabled){transform:scale(0.98)}
     .btn-train{color:var(--train-col);border-color:rgba(167,139,250,0.3);background:rgba(167,139,250,0.06)}
     .btn-train:hover:not(:disabled){background:rgba(167,139,250,0.12);border-color:var(--train-col)}
-    .btn-run{color:var(--run-col);border-color:rgba(52,211,153,0.3);background:rgba(52,211,153,0.06)}
-    .btn-run:hover:not(:disabled){background:rgba(52,211,153,0.12);border-color:var(--run-col)}
     .btn-cancel{flex:0 0 auto;padding:0 16px;color:var(--text-dim);border-color:var(--border-hi);background:transparent}
     .btn-cancel:hover:not(:disabled){color:var(--error);border-color:var(--error)}
     .btn-pipeline{color:#00d4ff;border-color:rgba(0,212,255,0.3);background:rgba(0,212,255,0.06)}
@@ -777,10 +778,8 @@
             </div>
           </div>
         </div>
-        <div class="actions" id="actions-bar">
-          <button class="btn-action btn-train" id="btn-train" disabled>Train</button>
-          <button class="btn-action btn-run" id="btn-run" disabled>Run</button>
-          <select id="pipeline-mode" class="extras-input" onchange="syncButtons()" style="height: 32px; font-size: 11px; width: 130px; align-self: center;">
+        <div class="actions pipeline-only" id="actions-bar">
+          <select id="pipeline-mode" class="extras-input" onchange="syncButtons()" style="height: 32px; font-size: 11px; align-self: center;">
             <option value="train">Mode: Train</option>
             <option value="inference">Mode: Inference</option>
           </select>
@@ -887,20 +886,20 @@
               <div style="font-family:'DM Mono',monospace;font-size:9px;color:var(--text-dim);margin-top:3px" id="sched-cron-preview">— select a time —</div>
             </div>
             <div class="sched-field">
-              <span class="sched-field-label">Description</span>
-              <input class="sched-input" id="sched-desc-input" placeholder="Optional label" style="width:200px"/>
+              <span class="sched-field-label">Pipeline args</span>
+              <input class="sched-input" id="sched-desc-input" placeholder="Optional args" style="width:200px"/>
             </div>
-            <button class="btn-add" onclick="addDag()" style="align-self:flex-end">+ Create Schedule</button>
+            <button class="btn-add" onclick="addSchedule()" style="align-self:flex-end">+ Create Schedule</button>
           </div>
         </div>
         <div class="list-meta"><span id="sched-count">—</span></div>
         <div class="sched-section-head">
-          <span class="sched-section-title">Airflow Pipelines</span>
+          <span class="sched-section-title">Pipeline Schedules</span>
           <button class="btn-refresh-sm" onclick="loadSchedules()">↻ Refresh</button>
         </div>
-        <!-- DAGs are grouped by model×dataset pair -->
+        <!-- Schedules are grouped by model×dataset pair -->
         <div class="dag-list" id="dag-list">
-          <div class="dag-loading">Loading DAGs from Airflow…</div>
+          <div class="dag-loading">Loading pipeline schedules…</div>
         </div>
       </div>
 
@@ -914,15 +913,19 @@
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <span class="ar-filter-label">Filter by:</span>
             <select class="ar-filter-select" id="ar-filter-model" onchange="applyArFilters()">
-              <option value="">All models</option>
+              <option value="">Select model</option>
             </select>
             <select class="ar-filter-select" id="ar-filter-dataset" onchange="applyArFilters()">
-              <option value="">All datasets</option>
+              <option value="">Select dataset</option>
             </select>
             <button class="btn-refresh-sm" onclick="loadPipelineHistory()">↻ Refresh</button>
           </div>
         </div>
         <div id="ph-sched-slot"></div>
+        <div id="ar-empty-state" class="ph-empty">
+          Select a model and dataset to view accuracy records.
+        </div>
+        <div id="ar-results" style="display:none">
         <div class="ph-stat-strip" id="ph-stat-strip" style="display:none">
           <div class="ph-stat-card">
             <div class="ph-stat-label">Total runs</div>
@@ -980,6 +983,7 @@
               <tr><td colspan="9"><div class="ph-empty">Loading…</div></td></tr>
             </tbody>
           </table>
+        </div>
         </div>
       </div>
 
@@ -1122,7 +1126,7 @@
 </div>
 
 <script>
-const BACKEND = "http://localhost:5557";
+const BACKEND = window.location.origin;
 
 // ── state ─────────────────────────────────────────────────────────────────────
 let viewingJobId      = null;
@@ -1339,7 +1343,7 @@ function applyFreshModelTypeState(){
 
 // ── button state ──────────────────────────────────────────────────────────────
 function syncButtons(){
-  const t=document.getElementById("btn-train"),r=document.getElementById("btn-run"),c=document.getElementById("btn-cancel"),p=document.getElementById("btn-pipeline");
+  const c=document.getElementById("btn-cancel"),p=document.getElementById("btn-pipeline");
   const isNew=viewingJobId===null,isRunning=viewingJobId!==null&&pollerHandle!==null;
   const selectedDataset=datasetsCache.find(d=>String(d.id)===String(selectedDatasetId));
   const isM5Bundle=isM5BundleDataset(selectedDataset);
@@ -1348,9 +1352,17 @@ function syncButtons(){
   const isChronos = isFresh && isChronosFreshModelType();
   const canStart=modelValid&&modelPreflightOk;
   const canPipeline=(isM5Bundle || isFresh) ? !!selectedDatasetId : canStart;
-  if(isNew){t.style.display="";r.style.display="";c.style.display="none";t.disabled=!canStart;r.disabled=!canStart;p.disabled=!canPipeline}
-  else if(isRunning){t.style.display="none";r.style.display="none";c.style.display="";c.disabled=false}
-  else{t.style.display="none";r.style.display="none";c.style.display="none"}
+  if(isNew){
+    c.style.display="none";
+    p.disabled=!canPipeline;
+  }
+  else if(isRunning){
+    c.style.display="";
+    c.disabled=false;
+  }
+  else{
+    c.style.display="none";
+  }
   const mode = document.getElementById("pipeline-mode")?.value || "train";
   const m5Row = document.getElementById("m5-hyperparams-row");
   if(m5Row) {
@@ -1746,8 +1758,6 @@ window.onModelSourceChange = async function() {
     mc.style.display = "none";
     fc.style.display = "block";
     document.getElementById("btn-pipeline").disabled = false;
-    document.getElementById("btn-train").disabled = true;
-    document.getElementById("btn-run").disabled = true;
 
     const datasets=await fetch(`${BACKEND}/api/datasets`).then(r=>r.json());
     datasetsCache=datasets;
@@ -1772,8 +1782,6 @@ window.onModelSourceChange = async function() {
     datasetSel.setItems([], "— select model first —");
     datasetSel.setDisabled(true);
     document.getElementById("btn-pipeline").disabled = true;
-    document.getElementById("btn-train").disabled = true;
-    document.getElementById("btn-run").disabled = true;
     document.getElementById("model-name").textContent = "—";
     
     const pMode = document.getElementById("pipeline-mode");
@@ -2241,37 +2249,7 @@ async function loadJobDetail(jobId){
   }catch(_){logBox.innerHTML='<p class="fail">&gt; could not load job</p>'}
 }
 
-// ── train / run / cancel ──────────────────────────────────────────────────────
-document.getElementById("btn-train").addEventListener("click",async()=>{
-  if(!modelValid||!selectedModelId)return;
-  try{
-    const res=await fetch(`${BACKEND}/api/train`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({modelId:selectedModelId,datasetId:selectedDatasetId||undefined,extraArgs:document.getElementById("extra-args").value.trim()})});
-    const data=await res.json();
-    if(!res.ok){toast("error","Failed to start",data.error);return}
-    document.getElementById('main-title').textContent=`Job #${data.jobId} — live`;
-    document.getElementById('job-view-title').textContent=`Job #${data.jobId} — live`;
-    document.getElementById('job-view-id').textContent=`#${data.jobId}`;
-    document.getElementById('metrics-strip').classList.remove('show');
-    document.getElementById('progress-wrap').classList.remove('visible');
-    resetSaveModelPanel();
-    clearForecast(); logBox.innerHTML='<p class="sys">&gt; starting…</p>'; startPoller(data.jobId);
-  }catch(e){toast("error","Error",e.message)}
-});
-document.getElementById("btn-run").addEventListener("click",async()=>{
-  if(!modelValid||!selectedModelId)return;
-  try{
-    const res=await fetch(`${BACKEND}/api/run`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({modelId:selectedModelId,datasetId:selectedDatasetId||undefined,extraArgs:document.getElementById("extra-args").value.trim()})});
-    const data=await res.json();
-    if(!res.ok){toast("error","Failed to start",data.error);return}
-    document.getElementById('main-title').textContent=`Job #${data.jobId} — live`;
-    document.getElementById('job-view-title').textContent=`Job #${data.jobId} — live`;
-    document.getElementById('job-view-id').textContent=`#${data.jobId}`;
-    document.getElementById('metrics-strip').classList.remove('show');
-    document.getElementById('progress-wrap').classList.remove('visible');
-    resetSaveModelPanel();
-    clearForecast(); logBox.innerHTML='<p class="sys">&gt; starting…</p>'; startPoller(data.jobId);
-  }catch(e){toast("error","Error",e.message)}
-});
+// ── cancel / pipeline ─────────────────────────────────────────────────────────
 document.getElementById("btn-cancel").addEventListener("click",async()=>{
   if(!viewingJobId)return;
   try{ await fetch(`${BACKEND}/api/cancel`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({jobId:viewingJobId})}) }
@@ -2447,60 +2425,48 @@ function wireSchedTimeInputs(){
 }
 wireSchedTimeInputs();
 
-// Group DAGs by model+dataset pair
-function groupDags(dags){
+// Group schedules by model+dataset pair
+function groupSchedules(schedules){
   const groups=new Map();
-  // Collect system (hardcoded) DAGs into one shared group
-  const SYSTEM_KEY='__system__';
-  for(const d of dags){
-    const isHardcoded=!!d.is_hardcoded;
-    let key;
-    if(isHardcoded){
-      key=SYSTEM_KEY;
-    } else {
-      key=`${d.model_name||'?'}||${d.dataset_name||'?'}`;
-    }
+  for(const d of schedules){
+    const key=`${d.model_name||'?'}||${d.dataset_name||'?'}`;
     if(!groups.has(key)){
       groups.set(key,{
         key,
-        label: isHardcoded ? 'System Pipelines' : `${d.model_name||'?'} × ${d.dataset_name||'?'}`,
-        model_name: isHardcoded ? '' : (d.model_name||''),
-        dataset_name: isHardcoded ? '' : (d.dataset_name||''),
-        isHardcoded,
-        dags:[]
+        label: `${d.model_name||'?'} × ${d.dataset_name||'?'}`,
+        model_name: d.model_name||'',
+        dataset_name: d.dataset_name||'',
+        schedules:[]
       });
     }
-    groups.get(key).dags.push(d);
+    groups.get(key).schedules.push(d);
   }
   return Array.from(groups.values());
 }
 
-function runStateClass(state){ if(!state)return'none'; if(state==='success')return'success'; if(state==='running'||state==='queued')return'running'; if(state==='failed')return'failed'; return'none'; }
+function runStateClass(state){ if(!state)return'none'; if(state==='success'||state==='done')return'success'; if(state==='running'||state==='queued')return'running'; if(state==='failed')return'failed'; return'none'; }
 
 function dagDomId(dagId){ return 'dagcard-'+String(dagId).replace(/[^a-zA-Z0-9_-]/g,'_'); }
+function scheduleDomId(id){ return dagDomId(`schedule-${id}`); }
 
-function renderDagItem(d){
-  const isHardcoded=!!d.is_hardcoded;
-  const isPaused=!!d.is_paused;
-  const stateClass=runStateClass(d.last_run_state);
-  const stateLabel=d.last_run_state||'never run';
-  const lastRunStr=d.last_run_start?new Date(d.last_run_start).toLocaleString('en-GB',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}):'—';
-  const iconLabel=isHardcoded?'⬡':(d.model_name?d.model_name.charAt(0).toUpperCase():'U');
-  const cronInputId=`cron-input-${dagDomId(d.dag_id)}`;
-  const deleteBtn=isHardcoded
-    ?`<button class="dag-del-btn" disabled title="Hardcoded DAG" style="opacity:.25;cursor:not-allowed">✕</button>`
-    :`<button type="button" class="dag-del-btn" data-dag-action="delete" data-dag-id="${escAttr(d.dag_id)}" title="Delete DAG">✕</button>`;
-  return `<div class="dag-item ${isHardcoded?'hardcoded':'generated'}" id="${dagDomId(d.dag_id)}">
+function renderScheduleItem(d){
+  const isEnabled=!!d.enabled;
+  const stateClass=runStateClass(d.last_status);
+  const stateLabel=d.last_status||'never run';
+  const lastRunStr=d.last_run?new Date(d.last_run).toLocaleString('en-GB',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}):'—';
+  const iconLabel=d.model_name?d.model_name.charAt(0).toUpperCase():'S';
+  const cronInputId=`cron-input-${scheduleDomId(d.id)}`;
+  return `<div class="dag-item generated" id="${scheduleDomId(d.id)}">
     <div class="dag-item-header">
-      <div class="dag-item-icon ${isHardcoded?'hardcoded':'generated'}">${iconLabel}</div>
+      <div class="dag-item-icon generated">${iconLabel}</div>
       <div class="dag-item-info">
-        <div class="dag-item-name">${esc(d.dag_id)}${isHardcoded?'<span class="dag-hardcoded-pill">system</span>':''}</div>
-        <div class="dag-item-desc">${esc(d.description||'—')}</div>
+        <div class="dag-item-name">Schedule #${esc(d.id)}</div>
+        <div class="dag-item-desc">${esc(d.model_name||'Unknown model')} → ${esc(d.dataset_name||'Unknown dataset')}${d.extra_args?` · ${esc(d.extra_args)}`:''}</div>
       </div>
       <div class="dag-item-actions">
-        <button type="button" class="dag-trigger-btn" data-dag-action="trigger" data-dag-id="${escAttr(d.dag_id)}">▶ Run</button>
-        <button type="button" class="dag-pause-btn ${isPaused?'paused':'active'}" data-dag-action="pause" data-dag-id="${escAttr(d.dag_id)}" data-paused="${isPaused?'1':'0'}">${isPaused?'Paused':'Active'}</button>
-        ${deleteBtn}
+        <button type="button" class="dag-trigger-btn" data-dag-action="trigger" data-schedule-id="${escAttr(d.id)}">▶ Run</button>
+        <button type="button" class="dag-pause-btn ${isEnabled?'active':'paused'}" data-dag-action="toggle-enabled" data-schedule-id="${escAttr(d.id)}" data-enabled="${isEnabled?'1':'0'}">${isEnabled?'Active':'Paused'}</button>
+        <button type="button" class="dag-del-btn" data-dag-action="delete" data-schedule-id="${escAttr(d.id)}" title="Delete schedule">✕</button>
       </div>
     </div>
     <div class="dag-item-body">
@@ -2517,10 +2483,10 @@ function renderDagItem(d){
       <div class="dag-meta-item">
         <div class="dag-meta-label">Schedule (UTC)</div>
         <div class="dag-cron-edit">
-          <input class="dag-cron-input" id="${cronInputId}" data-dag-id="${escAttr(d.dag_id)}" value="${esc(d.cron||d.schedule||'')}" placeholder="0 8 * * *" title="${esc(dagCronToHuman(d.cron||d.schedule||''))}"/>
-          <button type="button" class="dag-cron-save" data-dag-action="save-cron" data-dag-id="${escAttr(d.dag_id)}">Save</button>
+          <input class="dag-cron-input" id="${cronInputId}" data-schedule-id="${escAttr(d.id)}" value="${esc(d.cron_time||'')}" placeholder="0 8 * * *" title="${esc(dagCronToHuman(d.cron_time||''))}"/>
+          <button type="button" class="dag-cron-save" data-dag-action="save-cron" data-schedule-id="${escAttr(d.id)}">Save</button>
         </div>
-        <div style="font-family:'DM Mono',monospace;font-size:9px;color:var(--text-dim);margin-top:3px">${esc(dagCronToHuman(d.cron||d.schedule||''))}</div>
+        <div style="font-family:'DM Mono',monospace;font-size:9px;color:var(--text-dim);margin-top:3px">${esc(dagCronToHuman(d.cron_time||''))}</div>
       </div>
     </div>
   </div>`;
@@ -2528,20 +2494,20 @@ function renderDagItem(d){
 
 function renderDagGroup(group, startOpen=false){
   const id='daggrp-'+group.key.replace(/[^a-zA-Z0-9_-]/g,'_');
-  const count=group.dags.length;
-  const runStates=group.dags.map(d=>d.last_run_state).filter(Boolean);
+  const count=group.schedules.length;
+  const runStates=group.schedules.map(d=>d.last_status).filter(Boolean);
   const anyRunning=runStates.some(s=>s==='running'||s==='queued');
   const anyFailed=runStates.some(s=>s==='failed');
   const statusDot=anyRunning?'🟡':anyFailed?'🔴':runStates.length?'🟢':'⬜';
   return `<div class="dag-group-card${startOpen?' open':''}" id="${id}">
     <div class="dag-group-header" onclick="toggleDagGroup('${id}')">
-      <div class="dag-group-icon">${group.isHardcoded?'⚙':'⬡'}</div>
+      <div class="dag-group-icon">⬡</div>
       <div class="dag-group-name">${statusDot} ${esc(group.label)}</div>
-      <div class="dag-group-count">${count} DAG${count!==1?'s':''}</div>
+      <div class="dag-group-count">${count} schedule${count!==1?'s':''}</div>
       <div class="dag-group-chevron">▾</div>
     </div>
     <div class="dag-group-body">
-      ${group.dags.map(d=>renderDagItem(d)).join('')}
+      ${group.schedules.map(d=>renderScheduleItem(d)).join('')}
     </div>
   </div>`;
 }
@@ -2559,48 +2525,39 @@ function wireDagListActions(){
     const btn=e.target.closest('[data-dag-action]');
     if(!btn) return;
     e.stopPropagation();
-    const dagId=btn.dataset.dagId,action=btn.dataset.dagAction;
-    if(action==='trigger') triggerDag(dagId,btn);
-    else if(action==='delete') deleteDag(dagId,btn);
-    else if(action==='pause') toggleDagPause(dagId,btn.dataset.paused==='1',btn);
-    else if(action==='save-cron') saveDagCron(dagId,btn);
+    const scheduleId=btn.dataset.scheduleId,action=btn.dataset.dagAction;
+    if(action==='trigger') triggerSchedule(scheduleId,btn);
+    else if(action==='delete') deleteSchedule(scheduleId,btn);
+    else if(action==='toggle-enabled') toggleScheduleEnabled(scheduleId,btn.dataset.enabled==='1',btn);
+    else if(action==='save-cron') saveScheduleCron(scheduleId,btn);
   });
 }
 wireDagListActions();
 
-const deletingDags=new Set();
+const deletingSchedules=new Set();
 
 async function loadSchedules(){
   const list=document.getElementById('dag-list');
-  list.innerHTML='<div class="dag-loading">Fetching DAGs…</div>';
+  list.innerHTML='<div class="dag-loading">Fetching pipeline schedules…</div>';
   try{
-    const dags=await fetch(`${BACKEND}/api/airflow/dags`).then(r=>r.json());
-    if(!Array.isArray(dags)) throw new Error(dags.error||'Bad response');
-    // Sort: hardcoded first
-    const hcOrder=['launcher_pipeline'];
-    dags.sort((a,b)=>{
-      const ai=hcOrder.indexOf(a.dag_id),bi=hcOrder.indexOf(b.dag_id);
-      if(ai!==-1&&bi!==-1) return ai-bi;
-      if(ai!==-1) return -1;
-      if(bi!==-1) return 1;
-      return (b.created_at||0)-(a.created_at||0);
-    });
-    document.getElementById('sched-count').textContent=`${dags.length} pipeline${dags.length!==1?'s':''}`;
-    if(!dags.length){ list.innerHTML='<div class="dag-empty">No DAGs found in Airflow.</div>'; return; }
-    const groups=groupDags(dags);
-    // auto-open groups with only 1 DAG
-    list.innerHTML=groups.map((g,i)=>renderDagGroup(g, g.dags.length===1||i<2)).join('');
+    const schedules=await fetch(`${BACKEND}/api/schedules`).then(r=>r.json());
+    if(!Array.isArray(schedules)) throw new Error(schedules.error||'Bad response');
+    schedules.sort((a,b)=>(b.created_at||0)-(a.created_at||0));
+    document.getElementById('sched-count').textContent=`${schedules.length} schedule${schedules.length!==1?'s':''}`;
+    if(!schedules.length){ list.innerHTML='<div class="dag-empty">No pipeline schedules yet.</div>'; return; }
+    const groups=groupSchedules(schedules);
+    list.innerHTML=groups.map((g,i)=>renderDagGroup(g, g.schedules.length===1||i<2)).join('');
   }catch(e){
-    list.innerHTML=`<div class="dag-empty">Could not reach Airflow: ${esc(e.message)}</div>`;
+    list.innerHTML=`<div class="dag-empty">Could not load pipeline schedules: ${esc(e.message)}</div>`;
   }
 }
 
-async function addDag(){
+async function addSchedule(){
   const modelId=document.getElementById('sched-model-sel').value;
   const datasetId=document.getElementById('sched-dataset-sel').value;
   const ampm=document.getElementById('sched-ist-ampm').value;
   const days=document.getElementById('sched-ist-days').value;
-  const desc=document.getElementById('sched-desc-input').value.trim();
+  const extraArgs=document.getElementById('sched-desc-input').value.trim();
   const time=validateSchedIstTime(true);
   const btn=document.querySelector('#view-schedules .btn-add');
   if(!modelId){toast('error','Select a model','');return}
@@ -2609,72 +2566,72 @@ async function addDag(){
   const cron=istToUtcCron(time.hour,time.minute,ampm,days);
   if(btn){btn.disabled=true;btn.textContent='Creating…'}
   try{
-    const r=await fetch(`${BACKEND}/api/airflow/dags`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({modelId:parseInt(modelId),datasetId:parseInt(datasetId),cron,description:desc,istHour:time.hour,istMinute:time.minute,istAmpm:ampm,istDays:days})});
+    const r=await fetch(`${BACKEND}/api/schedules`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({modelId:parseInt(modelId),datasetId:parseInt(datasetId),cronTime:cron,extraArgs})});
     const data=await r.json().catch(()=>({}));
-    if(!apiSuccess(r,data)){toast('error','Could not create DAG',data.error||r.statusText);return}
-    toast('done','DAG created',data.note||`DAG ${data.dag_id} created.`);
+    if(!apiSuccess(r,data)){toast('error','Could not create schedule',data.error||r.statusText);return}
+    toast('done','Schedule created',`Pipeline schedule #${data.id} created.`);
     document.getElementById('sched-desc-input').value='';
     setTimeout(()=>loadSchedules(),400);
-    setTimeout(()=>loadSchedules(),5000);
-  }catch(e){ toast('error','Could not create DAG',e.message); }
-  finally{ if(btn){btn.disabled=false;btn.textContent='+ Create DAG'} }
+  }catch(e){ toast('error','Could not create schedule',e.message); }
+  finally{ if(btn){btn.disabled=false;btn.textContent='+ Create Schedule'} }
 }
 
-async function saveDagCron(dagId,btn){
-  const input=document.getElementById(`cron-input-${dagDomId(dagId)}`)||document.querySelector(`.dag-cron-input[data-dag-id="${CSS.escape(dagId)}"]`);
+async function saveScheduleCron(scheduleId,btn){
+  const input=document.getElementById(`cron-input-${scheduleDomId(scheduleId)}`)||document.querySelector(`.dag-cron-input[data-schedule-id="${CSS.escape(scheduleId)}"]`);
   if(!input){toast('error','Could not update schedule','Cron input not found');return}
   const cron=input.value.trim();
   if(!cron||cron.split(/\s+/).length!==5){toast('error','Invalid cron','Must have 5 parts e.g. 0 8 * * *');return}
   btn.disabled=true;btn.textContent='Saving…';
-  const r=await fetch(`${BACKEND}/api/airflow/dags/${encodeURIComponent(dagId)}/schedule`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({cron})});
+  const r=await fetch(`${BACKEND}/api/schedules/${encodeURIComponent(scheduleId)}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({cronTime:cron})});
   const data=await r.json();
   btn.disabled=false;btn.textContent='Save';
   if(!r.ok){toast('error','Could not update schedule',data.error);return}
-  toast('done','Schedule updated',`${dagId} → ${cron}`);
-  setTimeout(loadSchedules,2000);
+  toast('done','Schedule updated',`Schedule #${scheduleId} → ${cron}`);
+  setTimeout(loadSchedules,300);
 }
 
-async function triggerDag(dagId,btn){
+async function triggerSchedule(scheduleId,btn){
   btn.disabled=true;btn.textContent='…';
-  const r=await fetch(`${BACKEND}/api/airflow/dags/${encodeURIComponent(dagId)}/trigger`,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+  const r=await fetch(`${BACKEND}/api/schedules/${encodeURIComponent(scheduleId)}/run`,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
   const data=await r.json();
   btn.disabled=false;btn.textContent='▶ Run';
-  if(!r.ok){toast('error','Could not trigger DAG',data.error);return}
-  toast('done','DAG triggered',`Run ID: ${data.dag_run_id}`);
+  if(!r.ok){toast('error','Could not run schedule',data.error);return}
+  toast('done','Pipeline triggered',data.message||`Schedule #${scheduleId} started.`);
   setTimeout(loadSchedules,3000);
 }
 
-async function toggleDagPause(dagId,paused,btn){
-  const r=await fetch(`${BACKEND}/api/airflow/dags/${encodeURIComponent(dagId)}/pause`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({paused:!!paused})});
+async function toggleScheduleEnabled(scheduleId,enabled,btn){
+  const nextEnabled=!enabled;
+  const r=await fetch(`${BACKEND}/api/schedules/${encodeURIComponent(scheduleId)}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:nextEnabled})});
   const data=await r.json();
-  if(!r.ok){toast('error','Could not update DAG',data.error);return}
-  btn.className=`dag-pause-btn ${paused?'paused':'active'}`;
-  btn.textContent=paused?'Paused':'Active';
-  btn.dataset.paused=paused?'1':'0';
-  toast('done',paused?'DAG paused':'DAG activated',dagId);
+  if(!r.ok){toast('error','Could not update schedule',data.error);return}
+  btn.className=`dag-pause-btn ${nextEnabled?'active':'paused'}`;
+  btn.textContent=nextEnabled?'Active':'Paused';
+  btn.dataset.enabled=nextEnabled?'1':'0';
+  toast('done',nextEnabled?'Schedule activated':'Schedule paused',`Schedule #${scheduleId}`);
 }
 
-async function deleteDag(dagId,btn){
-  if(deletingDags.has(dagId)) return;
-  if(!confirm(`Delete DAG "${dagId}"? This removes the DAG file and cannot be undone.`)) return;
-  deletingDags.add(dagId);
-  const card=document.getElementById(dagDomId(dagId));
+async function deleteSchedule(scheduleId,btn){
+  if(deletingSchedules.has(scheduleId)) return;
+  if(!confirm(`Delete schedule #${scheduleId}?`)) return;
+  deletingSchedules.add(scheduleId);
+  const card=document.getElementById(scheduleDomId(scheduleId));
   if(card) card.style.opacity='0.5';
   if(btn){btn.disabled=true;btn.textContent='…'}
   const ctrl=new AbortController();
   const timer=setTimeout(()=>ctrl.abort(),15000);
   try{
-    const r=await fetch(`${BACKEND}/api/airflow/dags/${encodeURIComponent(dagId)}`,{method:'DELETE',signal:ctrl.signal});
+    const r=await fetch(`${BACKEND}/api/schedules/${encodeURIComponent(scheduleId)}`,{method:'DELETE',signal:ctrl.signal});
     const d=await r.json().catch(()=>({}));
-    if(!apiSuccess(r,d)){toast('error','Could not delete DAG',d.error||r.statusText);return}
+    if(!apiSuccess(r,d)){toast('error','Could not delete schedule',d.error||r.statusText);return}
     if(card) card.remove();
-    toast('done','DAG deleted',dagId);
+    toast('done','Schedule deleted',`Schedule #${scheduleId}`);
     setTimeout(()=>loadSchedules(),500);
   }catch(e){
-    toast('error','Could not delete DAG',e.name==='AbortError'?'Timed out':e.message);
+    toast('error','Could not delete schedule',e.name==='AbortError'?'Timed out':e.message);
   }finally{
     clearTimeout(timer);
-    deletingDags.delete(dagId);
+    deletingSchedules.delete(scheduleId);
     if(card&&card.isConnected) card.style.opacity='';
     if(btn){btn.disabled=false;btn.textContent='✕'}
   }
@@ -2723,11 +2680,14 @@ function populateArFilters(rows){
   const datasets=[...new Set(rows.map(r=>r.dataset_name).filter(Boolean))].sort();
   const mSel=document.getElementById('ar-filter-model');
   const dSel=document.getElementById('ar-filter-dataset');
-  const mVal=mSel.value,dVal=dSel.value;
-  mSel.innerHTML='<option value="">All models</option>'+models.map(m=>`<option value="${esc(m)}">${esc(m)}</option>`).join('');
-  dSel.innerHTML='<option value="">All datasets</option>'+datasets.map(d=>`<option value="${esc(d)}">${esc(d)}</option>`).join('');
-  if(mVal) mSel.value=mVal;
-  if(dVal) dSel.value=dVal;
+  const previousModel=mSel.value;
+  const previousDataset=dSel.value;
+
+  mSel.innerHTML='<option value="">Select model</option>'+models.map(m=>`<option value="${esc(m)}">${esc(m)}</option>`).join('');
+  dSel.innerHTML='<option value="">Select dataset</option>'+datasets.map(d=>`<option value="${esc(d)}">${esc(d)}</option>`).join('');
+
+  mSel.value=models.includes(previousModel)?previousModel:'';
+  dSel.value=datasets.includes(previousDataset)?previousDataset:'';
 }
 
 function renderPhStats(rows){
@@ -2797,13 +2757,56 @@ function renderPhTable(rows){
   }).join('');
 }
 
+function hasCompleteArSelection(){
+  const model=document.getElementById('ar-filter-model')?.value||'';
+  const dataset=document.getElementById('ar-filter-dataset')?.value||'';
+  return Boolean(model && dataset);
+}
+
+function clearPhChart(){
+  if(phChartInstance){
+    phChartInstance.destroy();
+    phChartInstance=null;
+  }
+  const panel=document.getElementById('ph-chart-panel');
+  if(panel) panel.style.display='none';
+}
+
+function setArResultsVisible(show){
+  const empty=document.getElementById('ar-empty-state');
+  const results=document.getElementById('ar-results');
+  if(empty) empty.style.display=show?'none':'block';
+  if(results) results.style.display=show?'block':'none';
+
+  if(!show){
+    const strip=document.getElementById('ph-stat-strip');
+    if(strip) strip.style.display='none';
+
+    const count=document.getElementById('ph-hist-count');
+    if(count) count.textContent='—';
+
+    const tbody=document.getElementById('ph-hist-tbody');
+    if(tbody) tbody.innerHTML='';
+
+    clearPhChart();
+  }
+}
+
 function applyArFilters(){
   const mFilter=document.getElementById('ar-filter-model').value;
   const dFilter=document.getElementById('ar-filter-dataset').value;
+
+  if(!mFilter || !dFilter){
+    setArResultsVisible(false);
+    return;
+  }
+
   const filtered=allAccuracyRows.filter(r=>
-    (!mFilter||(r.display_model_name||r.model_name)===mFilter)&&
-    (!dFilter||r.dataset_name===dFilter)
+    (r.display_model_name||r.model_name)===mFilter &&
+    r.dataset_name===dFilter
   );
+
+  setArResultsVisible(true);
   renderPhStats(filtered);
   renderPhChart(filtered);
   renderPhTable(filtered);
@@ -2912,14 +2915,15 @@ async function loadPipelineHistory(){
     modelsCache=await fetch(`${BACKEND}/api/models`).then(r=>r.json());
     const rows=await fetch(`${BACKEND}/api/accuracy/all`).then(r=>r.json());
     allAccuracyRows=rows;
-    const mSel=document.getElementById('ar-filter-model');
-    const dSel=document.getElementById('ar-filter-dataset');
-    if(mSel) mSel.value='';
-    if(dSel) dSel.value='';
     populateArFilters(rows);
     applyArFilters();
   }catch(e){
-    document.getElementById('ph-hist-tbody').innerHTML=`<tr><td colspan="9"><div class="ph-empty">Could not load accuracy data.</div></td></tr>`;
+    if(hasCompleteArSelection()){
+      setArResultsVisible(true);
+      document.getElementById('ph-hist-tbody').innerHTML=`<tr><td colspan="9"><div class="ph-empty">Could not load accuracy data.</div></td></tr>`;
+    }else{
+      setArResultsVisible(false);
+    }
   }
 }
 

@@ -6,6 +6,7 @@
  */
 
 const http = require("http");
+const PORT = parseInt(process.env.MOCK_AIRFLOW_PORT || "9099", 10);
 
 // In-memory DAG store — starts with the launcher system DAG
 const DAGS = {
@@ -99,6 +100,16 @@ const server = http.createServer(async (req, res) => {
     return send(res, 200, { dag_runs: allRuns, total_entries: allRuns.length });
   }
 
+  // /api/v1/dags/:dagId/dagRuns/:dagRunId
+  const dagRunMatch = urlPath.match(/^\/api\/v1\/dags\/([^/]+)\/dagRuns\/([^/]+)$/);
+  if (dagRunMatch && method === "GET") {
+    const dagId = dagRunMatch[1];
+    const dagRunId = dagRunMatch[2];
+    const run = (DAG_RUNS[dagId] || []).find((item) => item.dag_run_id === dagRunId);
+    if (run) return send(res, 200, run);
+    return send(res, 404, { detail: `DagRun ${dagRunId} not found for DAG ${dagId}` });
+  }
+
   // /api/v1/dags/:dagId/dagRuns
   const dagRunsMatch = urlPath.match(/^\/api\/v1\/dags\/([^/]+)\/dagRuns$/);
   if (dagRunsMatch) {
@@ -161,6 +172,6 @@ const server = http.createServer(async (req, res) => {
   send(res, 404, { detail: `Not found: ${method} ${urlPath}` });
 });
 
-server.listen(9099, "127.0.0.1", () => {
-  console.log("[mock-airflow] running on http://localhost:9099");
+server.listen(PORT, "127.0.0.1", () => {
+  console.log(`[mock-airflow] running on http://localhost:${PORT}`);
 });

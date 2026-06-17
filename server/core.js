@@ -6,6 +6,7 @@ const crypto     = require("crypto");
 const multer     = require("multer");
 require("dotenv").config();
 const archiver = require("archiver");
+const config = require("./config");
 const recordedJobs = new Set();
 const ROOT_DIR = path.resolve(__dirname, "..");
 
@@ -302,13 +303,13 @@ function airflowJobStatus(state = "") {
   return normalized || "running";
 }
 
-function createAirflowBackedJob({ dagId, dagRunId, datasetName = "", description = "" }) {
+function createAirflowBackedJob({ dagId, dagRunId, modelName = "", datasetName = "", description = "" }) {
   return dbInsert(
     `INSERT INTO jobs (type, model_name, model_path, dataset, extra_args, status, fail_reason, started_at)
      VALUES (?,?,?,?,?,'running',?,?)`,
     [
       "pipeline",
-      dagId,
+      modelName || dagId,
       `airflow://${dagId}`,
       datasetName,
       JSON.stringify({ dag_id: dagId, dag_run_id: dagRunId }),
@@ -444,7 +445,7 @@ const uploadModelFiles = multer({
   }
 });
 
-const DATASETS_ROOT = path.join(ROOT_DIR, "datasets");
+const DATASETS_ROOT = config.DATASETS_ROOT;
 const ALLOWED_DATASET_EXTS = new Set([".csv", ".json", ".parquet", ".txt", ".tsv"]);
 
 const uploadDatasetStorage = multer.diskStorage({
@@ -802,7 +803,7 @@ function repairStaleModelRows() { return modelRegistryService.repairStaleModelRo
 function discoverLocalModels() { return modelRegistryService.discoverLocalModels(); }
 
 // ── Logs ────────────────────────────────────────────────────────────────────────
-const LOGS_DIR = path.join(ROOT_DIR, "logs");
+const LOGS_DIR = config.LOGS_DIR;
 if (!fs.existsSync(LOGS_DIR)) fs.mkdirSync(LOGS_DIR, { recursive: true });
 const logPath      = (id) => path.join(LOGS_DIR, `job_${id}.log`);
 const jobOutputDir = (id) => path.join(LOGS_DIR, `job_${id}`);
@@ -811,7 +812,7 @@ const logBuffers   = new Map();
 function writeLog(file, text) { if (!file) return; try { fs.appendFileSync(file, text); } catch (_) {} }
 function writeLogMinio(jobId, text) { logBuffers.set(jobId, (logBuffers.get(jobId) || "") + text); }
 
-setInterval(async () => {
+const logFlushInterval = setInterval(async () => {
   for (const [jobId, text] of logBuffers.entries()) {
     if (!text) continue;
     try {
@@ -825,6 +826,7 @@ setInterval(async () => {
     }
   }
 }, 3000);
+if (typeof logFlushInterval.unref === "function") logFlushInterval.unref();
 
 // ── Runtime state ───────────────────────────────────────────────────────────────
 const procs     = new Map();

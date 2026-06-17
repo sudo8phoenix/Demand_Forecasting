@@ -1,61 +1,79 @@
-/**
- * tests/helpers.ts
- *
- * Shared utilities used by both api.spec.ts and ui.spec.ts.
- *
- *  - api()          — typed fetch wrapper against the launcher base URL
- *  - MockServer     — lightweight HTTP server that pretends to be Airflow + MinIO
- *  - seedModel()    — POST a model and return its id (skips file-system checks in CI)
- *  - seedDataset()  — POST a dataset and return its id
- *  - cleanup()      — delete rows seeded during a test so tests stay independent
- */
+import fs from "fs";
+import http from "http";
+import os from "os";
+import path from "path";
 
-import http from 'http';
-import { request as playwrightRequest } from '@playwright/test';
-
-const BASE = `http://localhost:${process.env.LAUNCHER_PORT || '5557'}`;
-
-// ── Typed API helper ──────────────────────────────────────────────────────────
+export const LAUNCHER_PORT = process.env.LAUNCHER_PORT || "5667";
+export const BASE = `http://127.0.0.1:${LAUNCHER_PORT}`;
 
 export async function api(
   method: string,
-  path: string,
+  route: string,
   body?: unknown,
-): Promise<{ status: number; body: unknown }> {
+  init: RequestInit = {},
+): Promise<{ status: number; body: unknown; headers: Headers }> {
   const opts: RequestInit = {
     method,
-    headers: { 'Content-Type': 'application/json' },
+    headers: { "Content-Type": "application/json", ...(init.headers || {}) },
+    ...init,
   };
-  if (body !== undefined) opts.body = JSON.stringify(body);
-  const res = await fetch(`${BASE}${path}`, opts);
-  let parsed: unknown;
-  try { parsed = await res.json(); } catch { parsed = null; }
-  return { status: res.status, body: parsed };
+  if (body !== undefined) opts.body = typeof body === "string" ? body : JSON.stringify(body);
+  const res = await fetch(`${BASE}${route}`, opts);
+  let parsed: unknown = null;
+  try {
+    parsed = await res.json();
+  } catch (_) {}
+  return { status: res.status, body: parsed, headers: res.headers };
 }
 
-export const get  = (path: string)                     => api('GET',    path);
-export const post = (path: string, body: unknown)      => api('POST',   path, body);
-export const del  = (path: string)                     => api('DELETE', path);
-export const patch = (path: string, body: unknown)     => api('PATCH',  path, body);
+export const get = (route: string) => api("GET", route);
+export const post = (route: string, body: unknown, init?: RequestInit) => api("POST", route, body, init);
+export const patch = (route: string, body: unknown) => api("PATCH", route, body);
+export const del = (route: string) => api("DELETE", route);
 
 export async function uploadForecastArtifact(jobId: number, bytes: Buffer) {
   const res = await fetch(`${BASE}/api/jobs/${jobId}/forecast.png`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'image/png' },
+    method: "POST",
+    headers: { "Content-Type": "image/png" },
     body: bytes,
   });
   let body: unknown = null;
-  try { body = await res.json(); } catch {}
+  try {
+    body = await res.json();
+  } catch (_) {}
   return { status: res.status, body };
 }
 
-// ── Mock HTTP server (Airflow + MinIO stand-in) ───────────────────────────────
+export function tmpDir(prefix: string) {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
 
-type Handler = (
-  req: http.IncomingMessage,
-  res: http.ServerResponse,
-  body: string,
-) => void;
+export function tmpFile(name: string, contents: string | Buffer) {
+  const dir = tmpDir("launcher_file_");
+  const file = path.join(dir, name);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, contents);
+  return file;
+}
+
+export async function isMinioReachable(): Promise<boolean> {
+  const Minio = require("minio");
+  const client = new Minio.Client({
+    endPoint: process.env.MINIO_ENDPOINT ?? "localhost",
+    port: parseInt(process.env.MINIO_PORT ?? "9000", 10),
+    useSSL: false,
+    accessKey: process.env.MINIO_ACCESS_KEY ?? "minioadmin",
+    secretKey: process.env.MINIO_SECRET_KEY ?? "minioadmin",
+  });
+  try {
+    await client.listBuckets();
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+type Handler = (req: http.IncomingMessage, res: http.ServerResponse, body: string) => void;
 
 export class MockServer {
   private server: http.Server;
@@ -64,20 +82,17 @@ export class MockServer {
 
   constructor() {
     this.server = http.createServer((req, res) => {
-      let raw = '';
-      req.on('data', c => (raw += c));
-      req.on('end', () => {
-        this.requests.push({ method: req.method!, url: req.url!, body: raw });
-        const match = this.handlers.find(
-          h => h.method === req.method && h.pattern.test(req.url!),
-        );
+      let raw = "";
+      req.on("data", (chunk) => (raw += chunk));
+      req.on("end", () => {
+        this.requests.push({ method: req.method || "", url: req.url || "", body: raw });
+        const match = this.handlers.find((h) => h.method === req.method && h.pattern.test(req.url || ""));
         if (match) {
           match.fn(req, res, raw);
-        } else {
-          // Default: return an empty 200 so the launcher doesn't hard-crash
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end('{}');
+          return;
         }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end("{}");
       });
     });
   }
@@ -88,54 +103,21 @@ export class MockServer {
   }
 
   json(res: http.ServerResponse, status: number, data: unknown) {
-    res.writeHead(status, { 'Content-Type': 'application/json' });
+    res.writeHead(status, { "Content-Type": "application/json" });
     res.end(JSON.stringify(data));
   }
 
-  async listen(port: number): Promise<void> {
-    return new Promise(resolve => this.server.listen(port, '127.0.0.1', resolve as () => void));
+  async listen(port: number) {
+    return new Promise<void>((resolve) => this.server.listen(port, "127.0.0.1", resolve));
   }
 
-  async close(): Promise<void> {
-    return new Promise((resolve, reject) =>
-      this.server.close(err => (err ? reject(err) : resolve())),
+  async close() {
+    return new Promise<void>((resolve, reject) =>
+      this.server.close((err) => (err ? reject(err) : resolve())),
     );
   }
 
   reset() {
     this.requests = [];
   }
-}
-
-// ── Seed helpers ─────────────────────────────────────────────────────────────
-// Models require a valid path on disk. In CI we register a dataset-only row
-// and mark it as a known GluonTS dataset (empty path) which bypasses the
-// filesystem check in POST /api/datasets. For models we need a real path.
-// We use __dirname (the tests/ folder) which always exists and happens to
-// contain no model.json — but we can skip model seeding for pure API tests
-// that don't need to run inference.
-
-export async function seedDataset(name: string, dpath = ''): Promise<number> {
-  const r = await post('/api/datasets', { name, path: dpath });
-  const b = r.body as Record<string, unknown>;
-  if (!b.id) throw new Error(`seedDataset failed: ${JSON.stringify(b)}`);
-  return b.id as number;
-}
-
-export async function cleanupDataset(id: number) {
-  await del(`/api/datasets/${id}`);
-}
-
-export async function cleanupModel(id: number) {
-  await del(`/api/models/${id}`);
-}
-
-export async function cleanupSchedule(id: number) {
-  await del(`/api/schedules/${id}`);
-}
-
-// ── Wait helper ───────────────────────────────────────────────────────────────
-
-export function sleep(ms: number) {
-  return new Promise(resolve => setTimeout(resolve, ms));
 }
