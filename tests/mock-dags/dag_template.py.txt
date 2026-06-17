@@ -1,0 +1,11 @@
+from airflow import DAG
+from airflow.operators.empty import EmptyOperator
+
+with DAG(
+    dag_id="<<<DAG_ID>>>",
+    schedule_interval="<<<CRON>>>",
+    start_date=<<<START_DATE>>>,
+    catchup=False,
+    description="Generated DAG for <<<MODEL_NAME>>> / <<<DATASET_NAME>>>",
+) as dag:
+    EmptyOperator(task_id="start")

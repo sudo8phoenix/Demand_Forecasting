@@ -122,6 +122,15 @@ module.exports = function createAirflowRouter(ctx = {}) {
       [dagId, modelId, datasetId, model.name, dataset.name, cron, description, Date.now()]
     );
 
+    try {
+      await core.airflowFetch(`/dags/${encodeURIComponent(dagId)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ is_paused: false }),
+      });
+    } catch (e) {
+      console.warn(`[dag] airflow registration ${dagId}: ${e.message}`);
+    }
+
     try { await core.triggerAirflowDagRescan(dagId); }
     catch (e) { console.warn(`[dag] reserialize after create ${dagId}: ${e.message}`); }
 

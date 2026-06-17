@@ -5,6 +5,16 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
+    "test": "npm run test:unit && npm run test:api && npm run test:ui && npm run test:e2e && npm run test:minio && npm run test:perf",
+    "test:unit": "node --test --test-concurrency=1 tests/unit/*.js",
+    "test:api": "playwright test tests/api --project=chromium",
+    "test:ui": "playwright test tests/ui --project=chromium",
+    "test:e2e": "playwright test tests/e2e --project=chromium",
+    "test:minio": "playwright test tests/minio --project=chromium-minio",
+    "test:perf": "node tests/performance/run-perf.js",
+    "coverage": "node tools/run-coverage.js",
+    "test:ci": "npm run stale-test-audit && npm run coverage && npm run test:api && npm run test:ui && npm run test:e2e && npm run test:perf && npm run check:deadcode",
+    "stale-test-audit": "node tools/stale-test-audit.js",
     "check:deadcode": "node tools/dead-code-check.js"
   },
   "dependencies": {
@@ -18,6 +28,7 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.60.0",
-    "@types/node": "^25.7.0"
+    "@types/node": "^25.7.0",
+    "c8": "^9.1.0"
   }
 }
