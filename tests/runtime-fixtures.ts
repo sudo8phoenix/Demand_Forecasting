@@ -41,21 +41,35 @@ function fallbackTempDataset() {
   return dir;
 }
 
+function firstExistingPath(candidates: Array<string>, fallback: () => string) {
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return fallback();
+}
+
 export async function resolveLauncherFixtures(): Promise<{ fixtures?: LauncherFixtures; reason?: string }> {
   const modelName = process.env.TEST_MODEL_NAME || "rf02";
-  const datasetName = process.env.TEST_DATASET_NAME || "m5_bundle";
-  const modelPath =
-    process.env.TEST_MODEL_PATH
-      ? path.resolve(process.env.TEST_MODEL_PATH)
-      : fs.existsSync(repoPath("models", "rf02"))
-        ? repoPath("models", "rf02")
-        : fallbackTempModel();
-  const datasetPath =
-    process.env.TEST_DATASET_PATH
-      ? path.resolve(process.env.TEST_DATASET_PATH)
-      : fs.existsSync(repoPath("datasets", "m5_bundle"))
-        ? repoPath("datasets", "m5_bundle")
-        : fallbackTempDataset();
+  const datasetName =
+    process.env.TEST_DATASET_NAME && process.env.TEST_DATASET_NAME !== "m5_bundle"
+      ? process.env.TEST_DATASET_NAME
+      : "launcher_fixture_dataset";
+  const modelCandidates = process.env.TEST_MODEL_PATH
+    ? [path.resolve(process.env.TEST_MODEL_PATH)]
+    : [
+        repoPath("models", "rf02"),
+        repoPath("models", "random-forest-146"),
+        repoPath("models", "lightgbm-validation-model-hyper"),
+        repoPath("models", "lightgbm-validation-model-ntr"),
+      ];
+  const datasetCandidates = process.env.TEST_DATASET_PATH
+    ? [path.resolve(process.env.TEST_DATASET_PATH)]
+    : [
+        repoPath("datasets", "m5_bundle"),
+        repoPath("datasets", "m5bundle"),
+      ];
+  const modelPath = firstExistingPath(modelCandidates, fallbackTempModel);
+  const datasetPath = firstExistingPath(datasetCandidates, fallbackTempDataset);
 
   if (!fs.existsSync(modelPath)) return { reason: `Test model path does not exist: ${modelPath}` };
   if (!fs.existsSync(datasetPath)) return { reason: `Test dataset path does not exist: ${datasetPath}` };

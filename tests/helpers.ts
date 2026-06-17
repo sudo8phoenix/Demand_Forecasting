@@ -31,6 +31,21 @@ export const post = (route: string, body: unknown, init?: RequestInit) => api("P
 export const patch = (route: string, body: unknown) => api("PATCH", route, body);
 export const del = (route: string) => api("DELETE", route);
 
+export async function cleanupModel(modelId: number | null | undefined) {
+  if (!modelId) return;
+  await del(`/api/models/${modelId}`);
+}
+
+export async function cleanupDataset(datasetId: number | null | undefined) {
+  if (!datasetId) return;
+  await del(`/api/datasets/${datasetId}`);
+}
+
+export async function cleanupAccuracy(accuracyId: number | null | undefined) {
+  if (!accuracyId) return;
+  await del(`/api/accuracy/${accuracyId}`);
+}
+
 export async function uploadForecastArtifact(jobId: number, bytes: Buffer) {
   const res = await fetch(`${BASE}/api/jobs/${jobId}/forecast.png`, {
     method: "POST",
