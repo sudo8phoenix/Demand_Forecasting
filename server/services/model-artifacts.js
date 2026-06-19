@@ -383,7 +383,10 @@ function buildModelRequirements({ modelPath, datasetPath = "", extraArgs = "", a
       }
       const cols = [".csv", ".parquet"].includes(datasetExt) ? csvHeaderColumns(datasetPath) : [];
       if (isM5Bundle) {
-        // M5 bundles are now supported via generic Train/Run using decoupled wrappers.
+        req.preflight.ok = false;
+        req.preflight.errors.push(
+          "Raw M5 bundle folders must run through the M5 Pipeline, not generic .pkl/.joblib Train/Run."
+        );
       } else if (![".csv", ".parquet"].includes(datasetExt)) {
         req.preflight.ok = false;
         req.preflight.errors.push("A CSV or Parquet dataset is required for .pkl/.joblib models.");
@@ -412,7 +415,7 @@ function buildModelRequirements({ modelPath, datasetPath = "", extraArgs = "", a
       const finetunedBundle = finetunedBundlePathForDataset(primary, datasetName);
       const hasUsableFinetunedBundle = finetunedBundleLooksUsable(finetunedBundle);
       if (isM5Bundle) {
-        // M5 bundles are handled by generic decoupled wrappers, skip feature checks
+        // The error above is enough; skip feature checks against a folder.
       } else if (missing.length && coverage < 0.6 && !hasUsableFinetunedBundle) {
         req.preflight.ok = false;
         req.preflight.errors.push(

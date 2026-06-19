@@ -4,25 +4,20 @@ const https = require("https");
 const http = require("http");
 const cron = require("node-cron");
 
+const M5_MODEL_TYPES = new Set(["hist_gradient_boosting", "random_forest", "lightgbm", "xgboost", "chronos_2"]);
+const DEFAULT_M5_MODEL_TYPE = "hist_gradient_boosting";
+
 function createSchedulerService(deps) {
   const {
     BUCKETS,
-    assertModelPreflight,
     dbGet,
     dbRun,
     loadModelConfig,
     minioDownload,
-    minioGetString,
     minioListObjects,
     normalizeDatasetPathForJob,
-    procs,
-    recordAccuracy,
     safeDatasetDirName,
     safeModelFolderName,
-    startJob,
-    inferTrainArgsFromCsv,
-    parseMetrics,
-    logPath,
   } = deps;
 
   const cronTasks = deps.cronTasks || new Map();
@@ -143,74 +138,116 @@ function createSchedulerService(deps) {
       }
     }
 
-    const cfg = loadModelConfig(model.path);
-    if (!cfg) throw new Error("could not load model config");
-    const scriptDir = cfg._folder || model.path;
-    const jobCwd = cfg._cwd || scriptDir;
-    const runtimeModelPath = cfg._cwd || model.path;
-    const trainScript = path.join(scriptDir, cfg.train_script);
-    if (!fs.existsSync(trainScript)) throw new Error("train script not found");
-
-    const effectiveTrainArgs = trainExtraArgs.trim() || extraArgs.trim();
-    const trainArgs = ["--dataset", dataset.name];
-    if (freshDataPath && freshDataPath !== dataset.name) trainArgs.push("--dataset_path", freshDataPath);
-    if (cfg.model_param) trainArgs.push(cfg.model_param, cfg._runtimeModelValue || cfg._pklFile || model.path);
-    trainArgs.push(...inferTrainArgsFromCsv(freshDataPath, trainArgs));
-    if (effectiveTrainArgs) trainArgs.push(...effectiveTrainArgs.split(/\s+/));
-    assertModelPreflight({ modelPath: model.path, datasetPath: freshDataPath, extraArgs: effectiveTrainArgs }, trainArgs);
-
-    const trainJobId = await startJob("train", trainScript, trainArgs, jobCwd, {
-      modelName: model.name,
-      modelPath: runtimeModelPath,
-      dataset: dataset.name,
-      extraArgs,
-    });
-    await new Promise((resolve) => {
-      const check = setInterval(() => { if (!procs.has(trainJobId)) { clearInterval(check); resolve(); } }, 5000);
-    });
-    const trainJob = dbGet(`SELECT status FROM jobs WHERE id = ?`, [trainJobId]);
-    if (trainJob?.status !== "done") throw new Error(`train job ${trainJobId} did not complete (${trainJob?.status})`);
-
-    const runScript = path.join(scriptDir, cfg.run_script);
-    if (!fs.existsSync(runScript)) throw new Error("run script not found");
-    const testPath = normalizeDatasetPathForJob(dataset.test_path || freshDataPath);
-    const effectiveRunArgs = runExtraArgs.trim() || extraArgs.trim();
-    const runArgs = ["--dataset", dataset.name];
-    if (testPath && testPath !== dataset.name) runArgs.push("--dataset_path", testPath);
-    if (cfg.model_param) runArgs.push(cfg.model_param, cfg._runtimeModelValue || cfg._pklFile || model.path);
-    const activeBundlePath = scriptSupportsModelBundlePath(runScript)
-      ? activeBundlePathForRun(model.name, dataset.name)
-      : "";
-    if (activeBundlePath) runArgs.push("--model-bundle-path", activeBundlePath);
-    if (effectiveRunArgs) runArgs.push(...effectiveRunArgs.split(/\s+/));
-    assertModelPreflight({ modelPath: model.path, datasetPath: testPath, extraArgs: effectiveRunArgs }, runArgs);
-
-    const runJobId = await startJob("run", runScript, runArgs, jobCwd, {
-      modelName: model.name,
-      modelPath: runtimeModelPath,
-      dataset: dataset.name,
-      extraArgs,
-      fromPipeline: true,
-    });
-    await new Promise((resolve) => {
-      const check = setInterval(() => { if (!procs.has(runJobId)) { clearInterval(check); resolve(); } }, 5000);
-    });
-
-    let logText = "";
-    const lp = logPath(runJobId);
-    if (fs.existsSync(lp)) {
-      logText = fs.readFileSync(lp, "utf8");
-    } else {
-      try { logText = await minioGetString(BUCKETS.logs, `job_${runJobId}.log`); }
-      catch (e) { console.error(`[scheduler] could not read log:`, e.message); }
+    let isM5Bundle = false;
+    if (freshDataPath && typeof deps.validateM5BundlePath === "function") {
+      try {
+        deps.validateM5BundlePath(freshDataPath);
+        isM5Bundle = true;
+      } catch (_) {}
+    }
+    if (!isM5Bundle) {
+      throw new Error(
+        "Scheduled pipelines only support M5 bundle datasets. " +
+        "Generic train/run wrappers have been disabled for schedules."
+      );
     }
 
-    const { smape, wape, rmse } = parseMetrics(logText);
-    if (smape !== null || wape !== null || rmse !== null) {
-      const runJobRow = dbGet(`SELECT model_name FROM jobs WHERE id = ?`, [runJobId]);
-      try { recordAccuracy(runJobRow?.model_name || model.name, dataset.name, smape, wape, rmse, runJobId, trainJobId); }
-      catch (e) { console.error(`[scheduler] recordAccuracy failed:`, e.message); }
+    if (typeof deps.triggerAirflowDag !== "function" || typeof deps.createAirflowBackedJob !== "function") {
+      throw new Error("M5 scheduled datasets require Airflow-backed M5 pipeline support.");
     }
+    const cfg = loadModelConfig(model.path) || {};
+    const requestedModelType = resolveM5ModelType(cfg, extraArgs, trainExtraArgs);
+    const modelArtifact = resolveM5ModelArtifact(model.path);
+    if (modelArtifact) {
+      const conf = {
+        mode: "inference",
+        bundle_dir: freshDataPath,
+        dataset_name: dataset.name,
+        model_name: model.name,
+        model_type: requestedModelType,
+        model_artifact: modelArtifact,
+        run_id: `m5_${Date.now()}`,
+      };
+      const data = await deps.triggerAirflowDag("m5_inference", conf);
+      const jobId = deps.createAirflowBackedJob({
+        dagId: "m5_inference",
+        dagRunId: data.dag_run_id,
+        modelName: model.name || "m5_inference",
+        datasetName: dataset.name || "m5_bundle",
+        description: `Airflow DAG m5_inference run ${data.dag_run_id}`,
+        conf,
+      });
+      console.log(`[scheduler] routed M5 scheduled artifact through m5_inference job=${jobId}`);
+      return jobId;
+    }
+
+    const conf = {
+      mode: "train",
+      bundle_dir: freshDataPath,
+      dataset_name: dataset.name,
+      model_name: model.name,
+      model_type: requestedModelType,
+      run_id: `m5_${Date.now()}`,
+    };
+    const data = await deps.triggerAirflowDag("m5_pipeline_train", conf);
+    const jobId = deps.createAirflowBackedJob({
+      dagId: "m5_pipeline_train",
+      dagRunId: data.dag_run_id,
+      modelName: model.name || "m5_pipeline_train",
+      datasetName: dataset.name || "m5_bundle",
+      description: `Airflow DAG m5_pipeline_train run ${data.dag_run_id}`,
+      conf,
+    });
+    console.log(`[scheduler] routed M5 scheduled dataset through m5_pipeline_train job=${jobId}`);
+    return jobId;
+  }
+
+  function argValueFromExtraArgs(extraArgs = "", names = []) {
+    const parts = String(extraArgs || "").trim().split(/\s+/).filter(Boolean);
+    for (let i = 0; i < parts.length; i++) {
+      if (names.includes(parts[i])) return parts[i + 1] || "";
+    }
+    return "";
+  }
+
+  function resolveM5ModelType(cfg = {}, extraArgs = "", trainExtraArgs = "") {
+    const explicit = String(
+      argValueFromExtraArgs(trainExtraArgs, ["--model-type", "--model_type"])
+      || argValueFromExtraArgs(extraArgs, ["--model-type", "--model_type"])
+      || ""
+    ).trim();
+    if (explicit) {
+      if (!M5_MODEL_TYPES.has(explicit)) {
+        throw new Error(`Invalid M5 model type "${explicit}". Expected one of: ${[...M5_MODEL_TYPES].join(", ")}`);
+      }
+      return explicit;
+    }
+
+    const configured = String(cfg.model_type || "").trim();
+    return M5_MODEL_TYPES.has(configured) ? configured : DEFAULT_M5_MODEL_TYPE;
+  }
+
+  function resolveM5ModelArtifact(modelPath) {
+    const raw = String(modelPath || "").trim();
+    if (!raw || !fs.existsSync(raw)) return "";
+    const stat = fs.statSync(raw);
+    if (stat.isFile()) {
+      return [".joblib", ".pkl", ".pickle"].includes(path.extname(raw).toLowerCase()) ? raw : "";
+    }
+    if (!stat.isDirectory()) return "";
+
+    for (const name of ["model.joblib", "model_bundle.joblib", "model.pkl", "model.pickle"]) {
+      const candidate = path.join(raw, name);
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate;
+    }
+    const jobArtifactsDir = path.join(raw, "job_artifacts");
+    if (fs.existsSync(jobArtifactsDir) && fs.statSync(jobArtifactsDir).isDirectory()) {
+      for (const name of ["model.joblib", "model_bundle.joblib", "model.pkl", "model.pickle"]) {
+        const candidate = path.join(jobArtifactsDir, name);
+        if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate;
+      }
+    }
+    return "";
   }
 
   function registerSchedule(s) {

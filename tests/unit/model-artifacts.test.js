@@ -143,6 +143,13 @@ test("covers model artifact detection, validation and preflight branches", () =>
   const branchPkl = path.join(root, "branch-model.joblib");
   fs.writeFileSync(branchPkl, "stub");
 
+  const m5GenericReq = artifacts.buildModelRequirements({
+    modelPath: branchPkl,
+    datasetPath: m5Dir,
+  });
+  assert.equal(m5GenericReq.preflight.ok, false);
+  assert.match(m5GenericReq.preflight.errors.join(" "), /M5 Pipeline/);
+
   const noDataset = artifacts.buildModelRequirements({ modelPath: branchPkl });
   assert.equal(noDataset.preflight.ok, false);
 
