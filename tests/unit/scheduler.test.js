@@ -91,30 +91,16 @@ test("fetches datasets and syncs model bundles", async () => {
   }
 });
 
-test("runs a scheduled pipeline with stubbed jobs", async () => {
+test("rejects scheduled non-m5 datasets because generic train/run is disabled", async () => {
   const root = tempDir("launcher_pipeline_");
   const csv = path.join(root, "dataset.csv");
   fs.writeFileSync(csv, "target,feature\n1,2\n");
-  fs.writeFileSync(path.join(root, "train.py"), "print('train')\n");
-  fs.writeFileSync(path.join(root, "run.py"), "print('run')\n");
-  const trainLog = path.join(root, "job_1.log");
-  const runLog = path.join(root, "job_2.log");
-  fs.writeFileSync(trainLog, "[SMAPE] 10\n[WAPE] 0.1\n[RMSE] 2\n");
-  fs.writeFileSync(runLog, "[SMAPE] 11\n[WAPE] 0.2\n[RMSE] 3\n");
-  const seen = [];
-  const procs = new Map();
   const service = createSchedulerService({
     BUCKETS: { datasets: "datasets", models: "models" },
     ROOT_DIR: root,
-    assertModelPreflight: (payload, args) => {
-      seen.push({ payload, args: [...args] });
-      return {};
-    },
     dbGet: (sql, params) => {
       if (sql.includes("FROM models")) return { id: params[0], name: "rf02", path: path.join(root, "model") };
       if (sql.includes("FROM datasets")) return { id: params[0], name: "bundle", path: csv, test_path: csv, url: "" };
-      if (sql.includes("SELECT status FROM jobs WHERE id = ?")) return { status: "done" };
-      if (sql.includes("SELECT model_name FROM jobs WHERE id = ?")) return { model_name: "rf02" };
       return null;
     },
     dbRun: () => {},
@@ -124,34 +110,168 @@ test("runs a scheduled pipeline with stubbed jobs", async () => {
     minioListObjects: async () => [],
     minioUpload: async () => {},
     normalizeDatasetPathForJob: (value) => value,
-    procs,
     recordAccuracy: (modelName, datasetName, smape, wape, rmse, jobId, trainJobId) => {
-      seen.push({ modelName, datasetName, smape, wape, rmse, jobId, trainJobId });
+      throw new Error("generic accuracy recording should not run");
     },
     safeDatasetDirName: (value) => String(value || "").replace(/\s+/g, "-").toLowerCase(),
     safeModelFolderName: (value) => String(value || "").replace(/\s+/g, "-").toLowerCase(),
     startJob: async (type, scriptPath, args, cwd, meta) => {
-      const id = type === "train" ? 1 : 2;
-      fs.writeFileSync(type === "train" ? trainLog : runLog, `[SMAPE] ${type === "train" ? 10 : 11}\n[WAPE] ${type === "train" ? 0.1 : 0.2}\n[RMSE] ${type === "train" ? 2 : 3}\n`);
-      procs.set(id, {});
-      setTimeout(() => procs.delete(id), 10);
-      seen.push({ type, scriptPath, args, cwd, meta, id });
-      return id;
+      throw new Error("generic startJob should not run");
     },
     inferTrainArgsFromCsv: () => ["--target_col", "target"],
-    parseMetrics: (text) => {
-      const smape = Number(text.match(/\[SMAPE\]\s+([0-9.]+)/)?.[1]);
-      const wape = Number(text.match(/\[WAPE\]\s+([0-9.]+)/)?.[1]);
-      const rmse = Number(text.match(/\[RMSE\]\s+([0-9.]+)/)?.[1]);
-      return { smape, wape, rmse };
-    },
-    logPath: (id) => (id === 1 ? trainLog : runLog),
+    parseMetrics: () => ({ smape: null, wape: null, rmse: null }),
+    logPath: (id) => path.join(root, `job_${id}.log`),
     cronTasks: new Map(),
+    validateM5BundlePath: () => {
+      throw new Error("not an M5 bundle");
+    },
   });
 
-  await service.runScheduledPipeline(1, 2, "--batch_size 2", "", "--num_samples 1");
-  assert.equal(seen.some((entry) => Array.isArray(entry.args) && entry.args.includes("--dataset")), true);
-  assert.equal(seen.some((entry) => entry.modelName === "rf02"), true);
+  await assert.rejects(
+    () => service.runScheduledPipeline(1, 2, "--batch_size 2", "", "--num_samples 1"),
+    /Generic train\/run wrappers have been disabled/
+  );
+});
+
+test("routes scheduled m5 bundle training configs through the m5 train pipeline", async () => {
+  const root = tempDir("launcher_m5_scheduled_");
+  const bundleDir = path.join(root, "m5bundle");
+  fs.mkdirSync(bundleDir, { recursive: true });
+  fs.writeFileSync(path.join(bundleDir, "calendar_subset.csv"), "date\n");
+  fs.writeFileSync(path.join(bundleDir, "sell_prices_subset.csv"), "id,price\n");
+  fs.writeFileSync(path.join(bundleDir, "sales_train_validation_subset.csv"), "id,value\n");
+
+  const seen = [];
+  const service = createSchedulerService({
+    BUCKETS: { datasets: "datasets", models: "models" },
+    ROOT_DIR: root,
+    assertModelPreflight: () => {
+      throw new Error("generic preflight should not run for M5 schedules");
+    },
+    dbGet: (sql, params) => {
+      if (sql.includes("FROM models")) return { id: params[0], name: "rf02", path: path.join(root, "model") };
+      if (sql.includes("FROM datasets")) return { id: params[0], name: "m5bundle", path: bundleDir, test_path: "", url: "" };
+      return null;
+    },
+    dbRun: () => {},
+    loadModelConfig: () => ({ model_type: "pkl" }),
+    minioDownload: async () => {},
+    minioGetString: async () => "",
+    minioListObjects: async () => [],
+    minioUpload: async () => {},
+    normalizeDatasetPathForJob: (value) => value,
+    procs: new Map(),
+    recordAccuracy: () => {},
+    safeDatasetDirName: (value) => String(value || "").replace(/\s+/g, "-").toLowerCase(),
+    safeModelFolderName: (value) => String(value || "").replace(/\s+/g, "-").toLowerCase(),
+    startJob: async () => {
+      throw new Error("generic startJob should not run for M5 schedules");
+    },
+    inferTrainArgsFromCsv: () => {
+      throw new Error("csv arg inference should not run for M5 schedules");
+    },
+    parseMetrics: () => ({ smape: null, wape: null, rmse: null }),
+    logPath: (id) => path.join(root, `job_${id}.log`),
+    cronTasks: new Map(),
+    validateM5BundlePath: (candidate) => {
+      assert.equal(candidate, bundleDir);
+      return { path: candidate };
+    },
+    triggerAirflowDag: async (dagId, conf) => {
+      seen.push({ dagId, conf });
+      return { dag_run_id: "manual__m5_test" };
+    },
+    createAirflowBackedJob: (payload) => {
+      seen.push({ payload });
+      return 42;
+    },
+  });
+
+  const jobId = await service.runScheduledPipeline(1, 2, "", "--model-type lightgbm", "");
+  assert.equal(jobId, 42);
+  assert.deepEqual(seen[0], {
+    dagId: "m5_pipeline_train",
+    conf: {
+      mode: "train",
+      bundle_dir: bundleDir,
+      dataset_name: "m5bundle",
+      model_name: "rf02",
+      model_type: "lightgbm",
+      run_id: seen[0].conf.run_id,
+    },
+  });
+  assert.match(seen[0].conf.run_id, /^m5_\d+$/);
+  assert.equal(seen[1].payload.dagId, "m5_pipeline_train");
+  assert.equal(seen[1].payload.datasetName, "m5bundle");
+
+  seen.length = 0;
+  const fallbackJobId = await service.runScheduledPipeline(1, 2, "", "", "");
+  assert.equal(fallbackJobId, 42);
+  assert.equal(seen[0].conf.model_type, "hist_gradient_boosting");
+});
+
+test("routes scheduled m5 bundle joblib artifacts through the m5 inference pipeline", async () => {
+  const root = tempDir("launcher_m5_artifact_scheduled_");
+  const bundleDir = path.join(root, "m5bundle");
+  const modelDir = path.join(root, "model");
+  const modelArtifact = path.join(modelDir, "model.joblib");
+  fs.mkdirSync(bundleDir, { recursive: true });
+  fs.mkdirSync(modelDir, { recursive: true });
+  fs.writeFileSync(path.join(bundleDir, "calendar_subset.csv"), "date\n");
+  fs.writeFileSync(path.join(bundleDir, "sell_prices_subset.csv"), "id,price\n");
+  fs.writeFileSync(path.join(bundleDir, "sales_train_validation_subset.csv"), "id,value\n");
+  fs.writeFileSync(modelArtifact, "bundle");
+
+  const seen = [];
+  const service = createSchedulerService({
+    BUCKETS: { datasets: "datasets", models: "models" },
+    ROOT_DIR: root,
+    dbGet: (sql, params) => {
+      if (sql.includes("FROM models")) return { id: params[0], name: "rf02", path: modelDir };
+      if (sql.includes("FROM datasets")) return { id: params[0], name: "m5bundle", path: bundleDir, test_path: "", url: "" };
+      return null;
+    },
+    dbRun: () => {},
+    loadModelConfig: () => ({ model_type: "pkl" }),
+    minioDownload: async () => {},
+    minioGetString: async () => "",
+    minioListObjects: async () => [],
+    minioUpload: async () => {},
+    normalizeDatasetPathForJob: (value) => value,
+    procs: new Map(),
+    recordAccuracy: () => {},
+    safeDatasetDirName: (value) => String(value || "").replace(/\s+/g, "-").toLowerCase(),
+    safeModelFolderName: (value) => String(value || "").replace(/\s+/g, "-").toLowerCase(),
+    startJob: async () => {
+      throw new Error("generic startJob should not run for M5 schedules");
+    },
+    inferTrainArgsFromCsv: () => {
+      throw new Error("csv arg inference should not run for M5 schedules");
+    },
+    parseMetrics: () => ({ smape: null, wape: null, rmse: null }),
+    logPath: (id) => path.join(root, `job_${id}.log`),
+    cronTasks: new Map(),
+    validateM5BundlePath: (candidate) => {
+      assert.equal(candidate, bundleDir);
+      return { path: candidate };
+    },
+    triggerAirflowDag: async (dagId, conf) => {
+      seen.push({ dagId, conf });
+      return { dag_run_id: "manual__m5_inference_test" };
+    },
+    createAirflowBackedJob: (payload) => {
+      seen.push({ payload });
+      return 43;
+    },
+  });
+
+  const jobId = await service.runScheduledPipeline(1, 2);
+  assert.equal(jobId, 43);
+  assert.equal(seen[0].dagId, "m5_inference");
+  assert.equal(seen[0].conf.mode, "inference");
+  assert.equal(seen[0].conf.model_artifact, modelArtifact);
+  assert.equal(seen[0].conf.model_type, "hist_gradient_boosting");
+  assert.equal(seen[1].payload.dagId, "m5_inference");
 });
 
 test("covers scheduler error branches, redirects and registration fallbacks", async () => {
@@ -211,6 +331,9 @@ test("covers scheduler error branches, redirects and registration fallbacks", as
     parseMetrics: () => ({ smape: null, wape: null, rmse: null }),
     logPath: (id) => path.join(root, `job_${id}.log`),
     cronTasks,
+    validateM5BundlePath: () => {
+      throw new Error("not an M5 bundle");
+    },
   });
 
   const originalGet = http.get;
@@ -349,12 +472,7 @@ test("covers scheduler error branches, redirects and registration fallbacks", as
     state.model = { id: 1, name: "rf02", path: modelDir };
     await assert.rejects(() => service.runScheduledPipeline(1, 2), /dataset not found/);
     state.dataset = { id: 2, name: "bundle", path: csv, test_path: csv, url: "" };
-    await assert.rejects(() => service.runScheduledPipeline(1, 2), /could not load model config/);
-    state.config = { train_script: "missing-train.py", run_script: "run.py", model_param: "--model", _runtimeModelValue: "value", _cwd: root, _folder: root };
-    await assert.rejects(() => service.runScheduledPipeline(1, 2), /train script not found/);
-    state.config = { train_script: "train.py", run_script: "missing-run.py", model_param: "--model", _runtimeModelValue: "value", _cwd: root, _folder: root };
-    fs.writeFileSync(path.join(root, "train.py"), "print('train')\n");
-    await assert.rejects(() => service.runScheduledPipeline(1, 2), /run script not found/);
+    await assert.rejects(() => service.runScheduledPipeline(1, 2), /Generic train\/run wrappers have been disabled/);
   } finally {
     http.get = originalGet;
     fs.createWriteStream = originalCreateWriteStream;

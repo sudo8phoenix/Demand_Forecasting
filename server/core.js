@@ -949,8 +949,11 @@ schedulerService = createSchedulerService({
   safeDatasetDirName,
   safeModelFolderName,
   startJob,
+  createAirflowBackedJob,
   cronTasks,
   readDagConfig,
+  triggerAirflowDag,
+  validateM5BundlePath,
 });
 jobRunnerService.setSyncHandlers({
   syncModelFromMinio: schedulerService.syncModelFromMinio,
